@@ -45,7 +45,6 @@ internal data class CatalogFirmware(
      * be turned on. firmwarekit refuses the same firmwares; the desktop's Firmware::jailbreak_unavailable says the same.
      */
     val jailbreakUnavailable: String? get() = when {
-        id == "n42ap-10B350" -> "Not supported on iPhone 5 with iOS 6 yet"
         (version.substringBefore('.').toIntOrNull() ?: 0) < 2 -> "Needs iPhone OS 2.0 or later"
         // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
         board == "n72ap" -> "Not on iPod touch 2G yet: it wouldn't start up again after its first restart"

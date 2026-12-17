@@ -316,13 +316,8 @@ pub struct BundleInputs<'a> {
     pub identity: &'a UnitIdentity,
 }
 
-/// Write the restore ramdisk and kboot-restore; returns the restore assets (if any).
-pub fn write_bundle(i: &BundleInputs<'_>, now: i64, log: &dyn Fn(&str)) -> Result<Staged> {
-    write_profile_bundle(i, now, log, crate::a6_profile::Profile::Ios10, None)
-}
-
-/// Select the catalog's erase ramdisk explicitly when update and erase images both contain a restore entry.
-pub fn write_profile_bundle(
+/// Write the restore bundle; `selected` chooses the erase ramdisk when the IPSW also has an update image.
+pub fn write_bundle(
     i: &BundleInputs<'_>,
     now: i64,
     log: &dyn Fn(&str),

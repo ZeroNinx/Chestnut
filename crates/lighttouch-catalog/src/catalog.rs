@@ -143,8 +143,6 @@ impl Firmware {
     pub fn jailbreak_unavailable(&self) -> Option<&'static str> {
         if self.version.split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0) < 2 {
             Some("Needs iPhone OS 2.0 or later")
-        } else if self.id == "n42ap-10B350" {
-            Some("Not supported on iPhone 5 with iOS 6 yet")
         } else if self.board == "n72ap" {
             // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
             Some("Not on iPod touch 2G yet: it wouldn't start up again after its first restart")
@@ -424,7 +422,7 @@ mod tests {
         assert!(reason("n72ap-8C148").unwrap().contains("iPod touch 2G"));
         assert_eq!(reason("n81ap-10B500"), None);
         assert_eq!(reason("n90ap-11D257"), None);
-        assert!(reason("n42ap-10B350").is_some());
+        assert_eq!(reason("n42ap-10B350"), None);
         assert_eq!(reason("n42ap-14G61"), None);
     }
 

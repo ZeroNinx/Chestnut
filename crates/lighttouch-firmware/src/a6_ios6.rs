@@ -71,9 +71,6 @@ fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> 
         for key in ["CA_ENABLE_OGL", "MBX2D_PAGE_FLIP"] {
             env.insert(key.into(), "0".into());
         }
-        for key in ["StandardOutPath", "StandardErrorPath"] {
-            job.insert(key.into(), "/dev/console".into());
-        }
         edited.push((path, job.clone()));
     }
     let agent = plistedit::dictionary([
@@ -86,6 +83,45 @@ fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> 
     daemons.insert(format!("/{}", sideload::AGENT_JOB), Value::Dictionary(agent.clone()));
     edited.push((sideload::AGENT_JOB.into(), agent));
     Ok(edited)
+}
+
+fn cache_current_job(ed: &Editor, metadata: &mut Dictionary, path: &str) -> Result<Dictionary> {
+    let job = plistedit::read(ed, path)?.ok_or_else(|| invalid("invalid edited launchd job"))?;
+    let key = format!("/{path}");
+    let daemons = metadata
+        .get_mut("LaunchDaemons")
+        .and_then(Value::as_dictionary_mut)
+        .ok_or_else(|| invalid("missing LaunchDaemons"))?;
+    if !daemons.contains_key(&key) {
+        return Err(invalid("edited launchd job is absent from the native cache"));
+    }
+    daemons.insert(key, Value::Dictionary(job.clone()));
+    Ok(job)
+}
+
+/// Keep native cached services intact while including jobs added by the shared bootstrap installer.
+fn add_jailbreak_jobs(ed: &Editor, metadata: &mut Dictionary) -> Result<()> {
+    let jobs = metadata
+        .get_mut("LaunchDaemons")
+        .and_then(Value::as_dictionary_mut)
+        .ok_or_else(|| invalid("missing LaunchDaemons"))?;
+    for directory in [crate::cydia::DAEMONS, "Library/LaunchDaemons"] {
+        if !ed.exists(directory) {
+            continue;
+        }
+        for name in ed.walk(directory)? {
+            if !name.ends_with(".plist") {
+                continue;
+            }
+            let path = format!("{directory}/{name}");
+            let key = format!("/{path}");
+            if !jobs.contains_key(&key) {
+                let job = plistedit::read(ed, &path)?.ok_or_else(|| invalid("invalid added daemon job"))?;
+                jobs.insert(key, Value::Dictionary(job));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cache_override(template: &[u8], metadata: &Dictionary) -> Result<Vec<u8>> {
@@ -116,7 +152,7 @@ pub fn volumes(
     let layout = crate::a6_storage::A6StorageLayout::standard();
     let system = i.out.join("system.img");
     let data = i.out.join("data.img");
-    log("Extracting the iOS 6 system volume (software CoreAnimation; application installation untested)");
+    log("Extracting the iOS 6 system volume (software CoreAnimation; shared AppSync)");
     crate::udif::extract_rootfs(&i.decrypted.join("rootfs.dmg"), &system)?;
     Editor::grow(&system, layout.system_bytes)?;
     let mut ed = Editor::open(&system)?;
@@ -141,13 +177,40 @@ pub fn volumes(
     let agent = std::fs::read(i.helpers.join("it_agent"))?;
     codesign::verified_code_directories(&agent)?;
     fit.check(fitcheck::loads("it_agent", &agent, &fw, None), true, "not installed")?;
+    if i.appsync {
+        fitcheck::check_app_sync(fit, &fw, i.helpers, system_edits::helpers::APPSYNC)?;
+    } else {
+        fit.not_installed("AppSync", "appsync off");
+    }
+    let mut jailbreak = None;
+    if let Some(bootstrap) = i.jailbreak {
+        let installed = crate::cydia::install_jailbreak(&mut ed, bootstrap, false)?;
+        log(&installed.afc2);
+        log(&installed.cydia);
+        ed.write(system_edits::FSTAB, system_edits::FSTAB_RW.as_bytes().to_vec(), None)?;
+        jailbreak = Some(installed);
+    }
     let mut launchd = metadata(&fw)?;
-    let jobs = prepare_jobs(&mut launchd)?;
+    if jailbreak.is_some() {
+        add_jailbreak_jobs(&ed, &mut launchd)?;
+    }
+    let mut jobs = prepare_jobs(&mut launchd)?;
+    if i.appsync {
+        let cache = system_edits::dyld_cache("armv7s");
+        let (_, name) =
+            system_edits::install_app_sync(&mut ed, &i.helpers.join(system_edits::helpers::APPSYNC), &cache, log)?;
+        let path = format!("System/Library/LaunchDaemons/{name}");
+        let job = cache_current_job(&ed, &mut launchd, &path)?;
+        jobs.push((path, job));
+    }
     let standalone = cache_override(&std::fs::read(i.helpers.join("launchd-cache-template"))?, &launchd)?;
     fit.check(fitcheck::loads("launchd-cache-template", &standalone, &fw, None), true, "not installed")?;
     let keyboards = KeyboardCatalog::read(&ed);
     let formats = crate::setup::region_formats(&ed);
     let mut root_owned = vec![LOCKDOWND.to_string(), sideload::XPCD_CACHE.into(), sideload::AGENT.1.into()];
+    if i.appsync {
+        root_owned.push(system_edits::APPSYNC_PATH.into());
+    }
     ed.write(LOCKDOWND, candidate, None)?;
     for (path, job) in jobs {
         let mut bytes = Vec::new();
@@ -172,6 +235,13 @@ pub fn volumes(
     ed.commit()?;
     let native = Volume::open(&system, true)?;
     native.set_owner(&root_owned.iter().map(String::as_str).collect::<Vec<_>>(), 0, 0, None, None)?;
+    if let Some(installed) = &jailbreak {
+        native.set_owner(&installed.root.iter().map(String::as_str).collect::<Vec<_>>(), 0, 0, None, None)?;
+        native.set_owner(&installed.mobile.iter().map(String::as_str).collect::<Vec<_>>(), 501, 501, None, None)?;
+        for (path, mode) in &installed.modes {
+            native.set_owner(&[path.as_str()], 0, 0, Some(*mode), None)?;
+        }
+    }
     let owners = native.owners("private/var")?;
     drop(native);
     Editor::format(&data, layout.data_bytes, "Data", true, i.now)?;
@@ -234,6 +304,65 @@ pub fn volumes(
 mod tests {
     use super::*;
 
+    #[test]
+    fn bootstrap_jobs_join_cache_without_overwriting_native_jobs() {
+        let path = std::env::temp_dir().join(format!("n42-jb-jobs-{}.hfs", std::process::id()));
+        Editor::format(&path, 64 << 20, "Jobs", false, 1_700_000_000).unwrap();
+        let mut ed = Editor::open(&path).unwrap();
+        ed.mkdirs(crate::cydia::DAEMONS).unwrap();
+        ed.mkdirs("Library/LaunchDaemons").unwrap();
+        for name in ["native", "com.saurik.Cydia.Startup"] {
+            let job = plistedit::dictionary([("Label", name.into()), ("RunAtLoad", true.into())]);
+            let bytes = plistedit::serialize(&Value::Dictionary(job), plistedit::Format::Xml).unwrap();
+            let directory = if name == "native" { crate::cydia::DAEMONS } else { "Library/LaunchDaemons" };
+            ed.write(&format!("{directory}/{name}.plist"), bytes, Some(0o644)).unwrap();
+        }
+        let key = format!("/{}/native.plist", crate::cydia::DAEMONS);
+        let native = Value::Dictionary(plistedit::dictionary([("KeepAlive", false.into())]));
+        let mut jobs = Dictionary::new();
+        jobs.insert(key.clone(), native.clone());
+        let mut metadata = plistedit::dictionary([("LaunchDaemons", Value::Dictionary(jobs))]);
+        add_jailbreak_jobs(&ed, &mut metadata).unwrap();
+        let jobs = metadata["LaunchDaemons"].as_dictionary().unwrap();
+        assert_eq!(jobs[&key], native);
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(
+            jobs["/Library/LaunchDaemons/com.saurik.Cydia.Startup.plist"].as_dictionary().unwrap()["Label"].as_string(),
+            Some("com.saurik.Cydia.Startup")
+        );
+        drop(ed);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn appsync_job_updates_native_cache() {
+        let dir = std::env::temp_dir().join(format!("n42-appsync-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("system.hfs");
+        Editor::format(&image, 8 << 20, "System", false, 1_700_000_000).unwrap();
+        let mut ed = Editor::open(&image).unwrap();
+        ed.mkdirs(system_edits::DAEMONS).unwrap();
+        ed.mkdirs("System/Library/Caches/com.apple.dyld").unwrap();
+        ed.write(&system_edits::dyld_cache("armv7s"), Vec::new(), Some(0o644)).unwrap();
+        let path = format!("{}/com.apple.mobile.installd.plist", system_edits::DAEMONS);
+        let original = plistedit::dictionary([("Label", "com.apple.mobile.installd".into())]);
+        let bytes = plistedit::serialize(&Value::Dictionary(original.clone()), plistedit::Format::Xml).unwrap();
+        ed.write(&path, bytes, Some(0o644)).unwrap();
+        let mut cached = Dictionary::new();
+        cached.insert(format!("/{path}"), Value::Dictionary(original));
+        let mut metadata = plistedit::dictionary([("LaunchDaemons", Value::Dictionary(cached))]);
+        let helper = dir.join("libappsync.dylib");
+        std::fs::write(&helper, b"AppSync").unwrap();
+        system_edits::install_app_sync(&mut ed, &helper, &system_edits::dyld_cache("armv7s"), &|_| {}).unwrap();
+        let edited = cache_current_job(&ed, &mut metadata, &path).unwrap();
+        let inserted =
+            edited["EnvironmentVariables"].as_dictionary().unwrap()["DYLD_INSERT_LIBRARIES"].as_string().unwrap();
+        assert_eq!(inserted, format!("/{}", system_edits::APPSYNC_PATH));
+        assert_eq!(metadata["LaunchDaemons"].as_dictionary().unwrap()[&format!("/{path}")], Value::Dictionary(edited));
+        drop(ed);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Optional pristine input: no volume writes, and no firmware is checked into the repository.
     #[test]
     fn qualified_helpers_and_candidate_fit_pristine_firmware() {
@@ -258,6 +387,7 @@ mod tests {
         codesign::verified_code_directories(&agent).unwrap();
         let fit = fitcheck::loads("it_agent", &agent, &fw, None);
         assert!(fit.fits, "{fit:?}");
+        fitcheck::check_app_sync(&fitcheck::Log::new(|_| {}), &fw, &helpers, system_edits::helpers::APPSYNC).unwrap();
         let original = fw.root.read(LOCKDOWND).unwrap();
         assert_eq!(files::sha256(&original), ORIGINAL_LOCKDOWND);
         let (candidate, _) = activation::run(&original, false).unwrap();
@@ -270,7 +400,10 @@ mod tests {
         for name in UI_JOBS {
             daemons.insert(
                 format!("/System/Library/LaunchDaemons/{name}"),
-                Value::Dictionary(plistedit::dictionary([("Label", name.into())])),
+                Value::Dictionary(plistedit::dictionary([
+                    ("Label", name.into()),
+                    ("StandardOutPath", "/var/log/native-ui.log".into()),
+                ])),
             );
         }
         let unrelated = Value::Dictionary(plistedit::dictionary([("KeepAlive", true.into())]));
@@ -284,6 +417,8 @@ mod tests {
         for name in UI_JOBS {
             let job = jobs[&format!("/System/Library/LaunchDaemons/{name}")].as_dictionary().unwrap();
             assert_eq!(job["EnvironmentVariables"].as_dictionary().unwrap()["CA_ENABLE_OGL"].as_string(), Some("0"));
+            assert_eq!(job["StandardOutPath"].as_string(), Some("/var/log/native-ui.log"));
+            assert!(!job.contains_key("StandardErrorPath"));
         }
         assert!(prepare_jobs(&mut Dictionary::new()).is_err());
     }

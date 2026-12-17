@@ -171,8 +171,7 @@ impl N42Board {
         } else {
             None
         };
-        let mut staged =
-            a6_restore::write_profile_bundle(&inputs, c.now, &|l| c.log(l), self.profile, selected.as_deref())?;
+        let mut staged = a6_restore::write_bundle(&inputs, c.now, &|l| c.log(l), self.profile, selected.as_deref())?;
         staged.stream = stream;
         // The normal boot's kernel: patch the A6 trust table while the System image is present.
         let kernel = std::fs::read(c.dec_file("kernelcache.mach")?)?;
@@ -236,10 +235,8 @@ impl Board for N42Board {
                 "iPhone 5 iOS 6 requires explicit software rendering (ca_ogl=false); accelerated graphics are not qualified yet"
             ));
         }
-        if self.profile == Profile::Ios6 && (!c.o.apps.is_empty() || self.recipe.option("jailbreak") == Some(true)) {
-            return Err(crate::unsupported!(
-                "iPhone 5 iOS 6 preparation does not support preinstalled apps or jailbreak yet"
-            ));
+        if self.profile == Profile::Ios6 && !c.o.apps.is_empty() {
+            return Err(crate::unsupported!("iPhone 5 iOS 6 preparation does not support preinstalled apps yet"));
         }
         let boot = self.recipe.boot.as_deref().unwrap_or("kboot");
         if self.recipe.storage != STORAGE || boot != "kboot" {
@@ -252,11 +249,14 @@ impl Board for N42Board {
             ));
         }
         self.helper_hardware = Some(c.o.helper.hardware(machine::Board::N42)?);
-        let required = if self.profile == Profile::Ios6 {
-            &["it_initialize", "it_agent", "launchd-cache-template"][..]
+        let mut required = if self.profile == Profile::Ios6 {
+            vec!["it_initialize", "it_agent", "launchd-cache-template"]
         } else {
-            GUEST_TOOLS
+            GUEST_TOOLS.to_vec()
         };
+        if self.profile == Profile::Ios6 && self.recipe.option("appsync") == Some(true) {
+            required.push(crate::system_edits::helpers::APPSYNC);
+        }
         let missing: Vec<&str> = required.iter().copied().filter(|n| !c.o.guest_tools.join(n).is_file()).collect();
         if !missing.is_empty() {
             return Err(crate::internal!("--guest-tools {} lacks {}", c.o.guest_tools.display(), missing.join(", ")));
@@ -280,6 +280,8 @@ impl Board for N42Board {
         let records = c.work.join("a6");
         let setup_finished = c.e().released.as_deref().and_then(release_noon);
         let inputs = crate::a6_preparation::Inputs {
+            jailbreak: c.cydia.as_deref(),
+            appsync: self.recipe.option("appsync") == Some(true),
             ipsw: &c.o.ipsw,
             decrypted: c.decrypted()?,
             helpers: &c.o.guest_tools,
@@ -446,6 +448,14 @@ mod tests {
     fn release_noon_14g61() {
         assert_eq!(release_noon("2019-07-22"), Some(1_563_796_800));
     }
+
+    #[test]
+    fn ios6_enables_shared_appsync() {
+        let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Portable/firmware/firmware-catalog.json");
+        let entry = crate::entry::Entry::load_from_catalog(&catalog, "n42ap-10B350").unwrap();
+        assert_eq!(entry.recipe.unwrap().option("appsync"), Some(true));
+    }
+
     #[test]
     fn a6_boot_args_extend_kboots() {
         assert_eq!(A6_BOOT_ARGS, format!("{} amfi_get_out_of_my_way=1", crate::kboot::DEFAULT_BOOT_ARGS));

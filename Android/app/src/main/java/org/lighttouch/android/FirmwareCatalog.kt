@@ -31,6 +31,8 @@ internal data class CatalogFirmware(
     }
     /** The prepare screen's line under the support label; the desktop's Firmware::support_detail says the same. */
     val supportDetail get() = when {
+        support == Support.EXPERIMENTAL && id == "n42ap-10B350" ->
+            "Starts with software rendering. Graphics acceleration, apps and audio haven't been checked yet."
         // The iPhone 5 runs everything it was tried with, at a fraction of the other boards' speed.
         support == Support.EXPERIMENTAL && board == "n42ap" -> "Works on Chestnut, but runs much slower than the other devices for now."
         // The iPod touch 1G and original iPhone start, but only their basics have been tried.
@@ -43,6 +45,7 @@ internal data class CatalogFirmware(
      * be turned on. firmwarekit refuses the same firmwares; the desktop's Firmware::jailbreak_unavailable says the same.
      */
     val jailbreakUnavailable: String? get() = when {
+        id == "n42ap-10B350" -> "Not supported on iPhone 5 with iOS 6 yet"
         (version.substringBefore('.').toIntOrNull() ?: 0) < 2 -> "Needs iPhone OS 2.0 or later"
         // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
         board == "n72ap" -> "Not on iPod touch 2G yet: it wouldn't start up again after its first restart"

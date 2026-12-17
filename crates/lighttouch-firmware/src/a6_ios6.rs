@@ -1,0 +1,290 @@
+//! Minimal 10B350 volumes: native kernel/graphics, software CoreAnimation, and the qualified activation candidate.
+//! iOS 10's trust table, migration records and SideloadTools edits do not apply to this build.
+use crate::activation;
+use crate::codesign;
+use crate::error::{Code, Error, Result};
+use crate::fitcheck::{self, Firmware};
+use crate::hfs::{Editor, Volume};
+use crate::{files, keyboards::KeyboardCatalog, plistedit, sideload, system_edits};
+use plist::{Dictionary, Value};
+use std::collections::BTreeMap;
+use std::io::Cursor;
+
+const LOCKDOWND: &str = "usr/libexec/lockdownd";
+const ORIGINAL_LOCKDOWND: &str = "74a854a2195794093af4e95f1a89eea37b6ad8a9a6047db4cf75c9e9504610eb";
+const ACTIVATED_LOCKDOWND: &str = "9e3658ea0bf01fc1890343553d69b8c501c7d15c3acff7f596757ae8cb1994eb";
+const UI_JOBS: [&str; 2] = ["com.apple.SpringBoard.plist", "com.apple.backboardd.plist"];
+
+fn invalid(detail: &str) -> Error {
+    crate::unsupported!("N42 iOS 6: {detail}")
+}
+
+fn metadata(fw: &Firmware) -> Result<Dictionary> {
+    let cache = fw.cache().ok_or_else(|| invalid("missing armv7s shared cache"))?;
+    let image =
+        cache.image(&format!("/{}", sideload::XPCD_CACHE)).ok_or_else(|| invalid("missing launchd cache image"))?;
+    let word = |at: usize| -> Result<usize> {
+        Ok(u32::from_le_bytes(
+            cache.data.get(at..at + 4).ok_or_else(|| invalid("truncated cache section"))?.try_into().unwrap(),
+        ) as usize)
+    };
+    for (command, offset) in cache.load_commands(image) {
+        if command != 1 {
+            continue;
+        }
+        for index in 0..word(offset + 48)? {
+            let section = offset + 56 + index * 68;
+            if cache.data.get(section..section + 16).and_then(|b| b.split(|&c| c == 0).next())
+                != Some(b"__xpcd_cache".as_slice())
+            {
+                continue;
+            }
+            let at =
+                cache.file_offset(word(section + 32)? as u64).ok_or_else(|| invalid("unmapped launchd metadata"))?;
+            let size = word(section + 36)?;
+            let bytes = cache.data.get(at..at + size).ok_or_else(|| invalid("truncated launchd metadata"))?;
+            let value =
+                Value::from_reader(Cursor::new(bytes)).map_err(|e| invalid(&format!("launchd metadata: {e}")))?;
+            let dict = value.into_dictionary().ok_or_else(|| invalid("launchd metadata is not a dictionary"))?;
+            if dict.get("VersionNumber").and_then(Value::as_unsigned_integer) != Some(4) {
+                return Err(invalid("expected launchd metadata v4"));
+            }
+            return Ok(dict);
+        }
+    }
+    Err(invalid("missing launchd metadata section"))
+}
+
+fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> {
+    let daemons = metadata
+        .get_mut("LaunchDaemons")
+        .and_then(Value::as_dictionary_mut)
+        .ok_or_else(|| invalid("missing LaunchDaemons"))?;
+    let mut edited = Vec::new();
+    for name in UI_JOBS {
+        let path = format!("System/Library/LaunchDaemons/{name}");
+        let job = daemons
+            .get_mut(&format!("/{path}"))
+            .and_then(Value::as_dictionary_mut)
+            .ok_or_else(|| invalid("missing UI job"))?;
+        let env = plistedit::dict(job, "EnvironmentVariables");
+        for key in ["CA_ENABLE_OGL", "MBX2D_PAGE_FLIP"] {
+            env.insert(key.into(), "0".into());
+        }
+        for key in ["StandardOutPath", "StandardErrorPath"] {
+            job.insert(key.into(), "/dev/console".into());
+        }
+        edited.push((path, job.clone()));
+    }
+    let agent = plistedit::dictionary([
+        ("Label", "com.qemu.it-agent".into()),
+        ("ProgramArguments", plistedit::strings(&["/usr/local/bin/it_agent"])),
+        ("RunAtLoad", true.into()),
+        ("KeepAlive", true.into()),
+        ("StandardErrorPath", "/var/log/it_agent.log".into()),
+    ]);
+    daemons.insert(format!("/{}", sideload::AGENT_JOB), Value::Dictionary(agent.clone()));
+    edited.push((sideload::AGENT_JOB.into(), agent));
+    Ok(edited)
+}
+
+fn cache_override(template: &[u8], metadata: &Dictionary) -> Result<Vec<u8>> {
+    let mut bytes = template.to_vec();
+    let section = codesign::sections(&bytes)
+        .into_iter()
+        .find(|s| s.name == "__xpcd_cache")
+        .ok_or_else(|| invalid("launchd template has no metadata section"))?;
+    let at = section.offset as usize;
+    let payload = sideload::padded_metadata(metadata, section.size as usize)?;
+    let target = bytes.get_mut(at..at + payload.len()).ok_or_else(|| invalid("truncated launchd template"))?;
+    target.copy_from_slice(&payload);
+    let signed = codesign::signed(&bytes, false)?;
+    codesign::verified_code_directories(&signed)?;
+    Ok(signed)
+}
+
+/// Build only the iOS 6 path qualified by the local restore/boot experiments.
+pub fn volumes(
+    i: &crate::a6_preparation::Inputs<'_>,
+    fit: &fitcheck::Log,
+    log: &dyn Fn(&str),
+) -> Result<system_edits::Built> {
+    if i.out.exists() {
+        return Err(invalid("volume output already exists"));
+    }
+    std::fs::create_dir_all(i.out)?;
+    let layout = crate::a6_storage::A6StorageLayout::standard();
+    let system = i.out.join("system.img");
+    let data = i.out.join("data.img");
+    log("Extracting the iOS 6 system volume (software CoreAnimation; application installation untested)");
+    crate::udif::extract_rootfs(&i.decrypted.join("rootfs.dmg"), &system)?;
+    Editor::grow(&system, layout.system_bytes)?;
+    let mut ed = Editor::open(&system)?;
+    let version = plistedit::read(&ed, "System/Library/CoreServices/SystemVersion.plist")?
+        .ok_or_else(|| invalid("missing system version"))?;
+    if version.get("ProductVersion").and_then(Value::as_string) != Some("6.1.4")
+        || version.get("ProductBuildVersion").and_then(Value::as_string) != Some("10B350")
+    {
+        return Err(invalid("system version must be 6.1.4 / 10B350"));
+    }
+    let original = ed.read(LOCKDOWND)?;
+    if files::sha256(&original) != ORIGINAL_LOCKDOWND {
+        return Err(invalid("unqualified lockdownd input"));
+    }
+    let (candidate, mut activated) =
+        activation::run(&original, false).map_err(|e| Error::new(Code::ActivationFailed, e.0))?;
+    if files::sha256(&candidate) != ACTIVATED_LOCKDOWND {
+        return Err(invalid("activation output differs from the reviewed candidate"));
+    }
+    activated.data_ark = activation::data_ark_route(&original).and_then(|r| r.data_ark);
+    let fw = Firmware::new(ed.snapshot()?, "armv7s", None);
+    let agent = std::fs::read(i.helpers.join("it_agent"))?;
+    codesign::verified_code_directories(&agent)?;
+    fit.check(fitcheck::loads("it_agent", &agent, &fw, None), true, "not installed")?;
+    let mut launchd = metadata(&fw)?;
+    let jobs = prepare_jobs(&mut launchd)?;
+    let standalone = cache_override(&std::fs::read(i.helpers.join("launchd-cache-template"))?, &launchd)?;
+    fit.check(fitcheck::loads("launchd-cache-template", &standalone, &fw, None), true, "not installed")?;
+    let keyboards = KeyboardCatalog::read(&ed);
+    let formats = crate::setup::region_formats(&ed);
+    let mut root_owned = vec![LOCKDOWND.to_string(), sideload::XPCD_CACHE.into(), sideload::AGENT.1.into()];
+    ed.write(LOCKDOWND, candidate, None)?;
+    for (path, job) in jobs {
+        let mut bytes = Vec::new();
+        Value::Dictionary(job).to_writer_xml(&mut bytes).map_err(|e| invalid(&format!("launchd job: {e}")))?;
+        ed.write(&path, bytes, Some(0o644))?;
+        root_owned.push(path);
+    }
+    ed.mkdirs("usr/local/bin")?;
+    ed.write(sideload::AGENT.1, agent, Some(0o755))?;
+    ed.mkdirs("System/Library/Caches/com.apple.xpcd")?;
+    ed.write(sideload::XPCD_CACHE, standalone, Some(0o755))?;
+    system_edits::set_override_switch(&mut ed, sideload::XPCD_CACHE)?;
+    root_owned.extend(
+        [
+            "usr/local",
+            "usr/local/bin",
+            "System/Library/Caches/com.apple.xpcd",
+            "System/Library/Caches/com.apple.dyld/enable-dylibs-to-override-cache",
+        ]
+        .map(String::from),
+    );
+    ed.commit()?;
+    let native = Volume::open(&system, true)?;
+    native.set_owner(&root_owned.iter().map(String::as_str).collect::<Vec<_>>(), 0, 0, None, None)?;
+    let owners = native.owners("private/var")?;
+    drop(native);
+    Editor::format(&data, layout.data_bytes, "Data", true, i.now)?;
+    let mut seed = Editor::open(&data)?;
+    system_edits::copy_tree(&Editor::open_read_only(&system)?, "private/var", &mut seed, "")?;
+    let options = system_edits::Options {
+        ca_ogl: false,
+        web_proxy: false,
+        skip_setup: true,
+        firmware_arch: "armv7s".into(),
+        language: i.language.clone(),
+        keyboards: i.keyboards.clone(),
+        setup_finished: i.setup_finished,
+        ..Default::default()
+    };
+    system_edits::seed_data(
+        &mut seed,
+        "",
+        &options,
+        6,
+        "6.1.4",
+        activated.data_ark.as_deref(),
+        keyboards.as_ref(),
+        formats.as_ref(),
+        i.now,
+        log,
+    )?;
+    let paths = seed.walk("")?;
+    seed.commit()?;
+    let volume = Volume::open(&data, true)?;
+    let mut by_owner: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
+    for path in paths {
+        let owner = owners.get(&path).copied().unwrap_or(if path == "mobile" || path.starts_with("mobile/") {
+            (501, 501)
+        } else {
+            (0, 0)
+        });
+        by_owner.entry(owner).or_default().push(path);
+    }
+    for ((uid, gid), paths) in by_owner {
+        volume.set_owner(&paths.iter().map(String::as_str).collect::<Vec<_>>(), uid, gid, None, None)?;
+    }
+    volume.set_content_protection()?;
+    std::fs::write(
+        i.out.join("activation.json"),
+        serde_json::to_vec_pretty(&activated.record()).map_err(|e| invalid(&e.to_string()))?,
+    )?;
+    log("10B350 volumes built; stock kernel and OpenGLES retained, no iOS 10 migration or trust edits");
+    Ok(system_edits::Built {
+        system,
+        data,
+        activation: Some(activated),
+        engine: None,
+        guest_package: None,
+        notes: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Optional pristine input: no volume writes, and no firmware is checked into the repository.
+    #[test]
+    fn qualified_helpers_and_candidate_fit_pristine_firmware() {
+        let Some(system) = std::env::var_os("LIGHTTOUCH_TEST_IOS6_SYSTEM") else { return };
+        let helpers = std::path::PathBuf::from(std::env::var_os("LT_GUEST_TOOLS").expect("LT_GUEST_TOOLS"));
+        let fw = Firmware::new(Editor::open_read_only(std::path::Path::new(&system)).unwrap(), "armv7s", None);
+        let mut after = metadata(&fw).unwrap();
+        let before = after["LaunchDaemons"].as_dictionary().unwrap().clone();
+        prepare_jobs(&mut after).unwrap();
+        let jobs = after["LaunchDaemons"].as_dictionary().unwrap();
+        assert_eq!(jobs.len(), before.len() + 1);
+        for (path, job) in &before {
+            if !UI_JOBS.iter().any(|name| path == &format!("/System/Library/LaunchDaemons/{name}")) {
+                assert_eq!(&jobs[path], job, "unrelated job changed: {path}");
+            }
+        }
+        let standalone =
+            cache_override(&std::fs::read(helpers.join("launchd-cache-template")).unwrap(), &after).unwrap();
+        let fit = fitcheck::loads("launchd-cache-template", &standalone, &fw, None);
+        assert!(fit.fits, "{fit:?}");
+        let agent = std::fs::read(helpers.join("it_agent")).unwrap();
+        codesign::verified_code_directories(&agent).unwrap();
+        let fit = fitcheck::loads("it_agent", &agent, &fw, None);
+        assert!(fit.fits, "{fit:?}");
+        let original = fw.root.read(LOCKDOWND).unwrap();
+        assert_eq!(files::sha256(&original), ORIGINAL_LOCKDOWND);
+        let (candidate, _) = activation::run(&original, false).unwrap();
+        assert_eq!(files::sha256(&candidate), ACTIVATED_LOCKDOWND);
+    }
+
+    #[test]
+    fn job_update_preserves_unrelated_services() {
+        let mut daemons = Dictionary::new();
+        for name in UI_JOBS {
+            daemons.insert(
+                format!("/System/Library/LaunchDaemons/{name}"),
+                Value::Dictionary(plistedit::dictionary([("Label", name.into())])),
+            );
+        }
+        let unrelated = Value::Dictionary(plistedit::dictionary([("KeepAlive", true.into())]));
+        daemons.insert("/unrelated.plist".into(), unrelated.clone());
+        let mut metadata =
+            plistedit::dictionary([("VersionNumber", 4u64.into()), ("LaunchDaemons", Value::Dictionary(daemons))]);
+        assert_eq!(prepare_jobs(&mut metadata).unwrap().len(), 3);
+        let jobs = metadata["LaunchDaemons"].as_dictionary().unwrap();
+        assert_eq!(jobs["/unrelated.plist"], unrelated);
+        assert_eq!(jobs.len(), 4);
+        for name in UI_JOBS {
+            let job = jobs[&format!("/System/Library/LaunchDaemons/{name}")].as_dictionary().unwrap();
+            assert_eq!(job["EnvironmentVariables"].as_dictionary().unwrap()["CA_ENABLE_OGL"].as_string(), Some("0"));
+        }
+        assert!(prepare_jobs(&mut Dictionary::new()).is_err());
+    }
+}

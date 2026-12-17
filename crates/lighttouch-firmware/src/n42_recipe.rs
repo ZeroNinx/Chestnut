@@ -8,6 +8,7 @@
 //! halts. Then kboot.bin, its kernel trusting the staged guest helpers (`a6_assets`), no NOR, and the first normal
 //! boot (the seal), to the Home screen and the guest's own shutdown.
 use crate::a6_assets;
+use crate::a6_profile::Profile;
 use crate::a6_restore;
 use crate::a6_storage::A6StorageLayout;
 use crate::a6nand;
@@ -59,6 +60,7 @@ pub const FIRST_BOOT_TIMEOUT: f64 = 7200.0;
 pub const FIRST_BOOT_POWERDOWN_DELAY: Duration = Duration::from_secs(30);
 
 pub struct N42Board {
+    pub profile: Profile,
     pub recipe: Recipe,
     pub helper_hardware: Option<DeviceInfo>,
     pub ident: Option<UnitIdentity>,
@@ -70,12 +72,23 @@ pub struct N42Board {
 impl N42Board {
     pub fn new(o: &create::Options) -> Result<N42Board> {
         let recipe = o.entry.recipe.clone().ok_or_else(|| crate::unsupported!("{}: no recipe", o.entry.id))?;
-        Ok(N42Board { recipe, helper_hardware: None, ident: None, vols: None, records: None, restore_ramdisk: None })
+        Ok(N42Board {
+            profile: Profile::for_entry(&o.entry)?,
+            recipe,
+            helper_hardware: None,
+            ident: None,
+            vols: None,
+            records: None,
+            restore_ramdisk: None,
+        })
     }
 
     pub fn machine_options(&self) -> BTreeMap<String, String> {
         let mut m: BTreeMap<String, String> =
             BASE_MACHINE_OPTIONS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        if self.profile == Profile::Ios6 {
+            m.insert("skg-probe".into(), "on".into());
+        }
         for key in ["imei", "imsi", "iccid"] {
             if let Some(value) = self.ident.as_ref().and_then(|i| i.get(key)) {
                 m.insert(key.into(), value.to_string());
@@ -147,17 +160,33 @@ impl N42Board {
             work,
             identity: ident,
         };
-        let mut staged = a6_restore::write_bundle(&inputs, c.now, &|l| c.log(l))?;
+        let selected = if self.profile == Profile::Ios6 {
+            let key =
+                c.e().keys.get("RestoreRamDisk").ok_or_else(|| crate::unsupported!("missing erase ramdisk key"))?;
+            let stem = Path::new(&key.file)
+                .file_stem()
+                .ok_or_else(|| crate::unsupported!("invalid erase ramdisk name"))?
+                .to_string_lossy();
+            Some(c.decrypted()?.join(format!("{stem}-ramdisk.dmg")))
+        } else {
+            None
+        };
+        let mut staged =
+            a6_restore::write_profile_bundle(&inputs, c.now, &|l| c.log(l), self.profile, selected.as_deref())?;
         staged.stream = stream;
         // The normal boot's kernel: patch the A6 trust table while the System image is present.
         let kernel = std::fs::read(c.dec_file("kernelcache.mach")?)?;
-        let assets = a6_assets::prepare(&kernel, &vols.system, None)?;
-        let normal_kernel = a6_assets::knowing_amfid(&assets.kernel, &assets.assets)?;
+        let normal_kernel = if self.profile == Profile::Ios6 {
+            kernel
+        } else {
+            let assets = a6_assets::prepare(&kernel, &vols.system, None)?;
+            a6_assets::knowing_amfid(&assets.kernel, &assets.assets)?
+        };
         kboot::write_rooted(
             c.decrypted()?,
             &c.file("kboot.bin"),
             ident,
-            BOOT_ARGS,
+            self.profile.boot_args(),
             None,
             Some(&normal_kernel),
             Some("disk0s1"),
@@ -191,6 +220,10 @@ impl Board for N42Board {
         false
     }
     fn needs_seal(&self) -> bool {
+        // iOS 6 has no iOS 10 migration records to seal. The restore already verifies and unmounts native Data.
+        if self.profile == Profile::Ios6 {
+            return false;
+        }
         // LT_N42_FIRST_BOOT=off (diagnostic): no first boot here; the device's first Start runs the migration.
         std::env::var("LT_N42_FIRST_BOOT").as_deref() != Ok("off")
     }
@@ -198,6 +231,16 @@ impl Board for N42Board {
         vec!["kboot.bin".to_string()]
     }
     fn check(&mut self, c: &mut Context) -> Result<()> {
+        if self.profile == Profile::Ios6 && self.recipe.option("ca_ogl") != Some(false) {
+            return Err(crate::unsupported!(
+                "iPhone 5 iOS 6 requires explicit software rendering (ca_ogl=false); accelerated graphics are not qualified yet"
+            ));
+        }
+        if self.profile == Profile::Ios6 && (!c.o.apps.is_empty() || self.recipe.option("jailbreak") == Some(true)) {
+            return Err(crate::unsupported!(
+                "iPhone 5 iOS 6 preparation does not support preinstalled apps or jailbreak yet"
+            ));
+        }
         let boot = self.recipe.boot.as_deref().unwrap_or("kboot");
         if self.recipe.storage != STORAGE || boot != "kboot" {
             return Err(crate::unsupported!("{}: storage {}, boot {boot}", c.e().id, self.recipe.storage));
@@ -209,7 +252,12 @@ impl Board for N42Board {
             ));
         }
         self.helper_hardware = Some(c.o.helper.hardware(machine::Board::N42)?);
-        let missing: Vec<&str> = GUEST_TOOLS.iter().copied().filter(|n| !c.o.guest_tools.join(n).is_file()).collect();
+        let required = if self.profile == Profile::Ios6 {
+            &["it_initialize", "it_agent", "launchd-cache-template"][..]
+        } else {
+            GUEST_TOOLS
+        };
+        let missing: Vec<&str> = required.iter().copied().filter(|n| !c.o.guest_tools.join(n).is_file()).collect();
         if !missing.is_empty() {
             return Err(crate::internal!("--guest-tools {} lacks {}", c.o.guest_tools.display(), missing.join(", ")));
         }
@@ -225,7 +273,7 @@ impl Board for N42Board {
     }
     fn boot_files(&mut self, c: &mut Context) -> Result<()> {
         let kernel = std::fs::read(c.dec_file("kernelcache.mach")?)?;
-        fitcheck::check_boot_args(&c.fit, Some(&kernel), BOOT_ARGS)?;
+        fitcheck::check_boot_args(&c.fit, Some(&kernel), self.profile.boot_args())?;
         Ok(())
     }
     fn volumes(&mut self, c: &mut Context) -> Result<()> {
@@ -242,7 +290,10 @@ impl Board for N42Board {
             setup_finished,
             now: c.now,
         };
-        let mut vols = crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?;
+        let mut vols = match self.profile {
+            Profile::Ios6 => crate::a6_ios6::volumes(&inputs, &c.fit, &|s| c.log(s))?,
+            Profile::Ios10 => crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?,
+        };
         let system = c.work.join("system.img");
         let data = c.work.join("data.img");
         std::fs::rename(&vols.system, &system)?;
@@ -254,12 +305,14 @@ impl Board for N42Board {
         }
         // The guest trusts Chestnut from its first start (a6_pairing): its key and pair record in Data, the host's
         // side in the prepared folder.
-        let ident = self.ident.as_ref().ok_or_else(|| create::filled("the identity"))?;
-        let udid = ident.udid().ok_or_else(|| create::filled("the UDID"))?;
-        let pairing = crate::a6_pairing::make(udid, ident.get("wifi-mac").unwrap_or_default(), c.now)?;
-        pairing.install(&vols.data, &c.e().build)?;
-        pairing.write_host(&c.o.out)?;
-        c.log(&format!("Paired with Chestnut at preparation (host {})", pairing.host_id));
+        if self.profile == Profile::Ios10 {
+            let ident = self.ident.as_ref().ok_or_else(|| create::filled("the identity"))?;
+            let udid = ident.udid().ok_or_else(|| create::filled("the UDID"))?;
+            let pairing = crate::a6_pairing::make(udid, ident.get("wifi-mac").unwrap_or_default(), c.now)?;
+            pairing.install(&vols.data, &c.e().build)?;
+            pairing.write_host(&c.o.out)?;
+            c.log(&format!("Paired with Chestnut at preparation (host {})", pairing.host_id));
+        }
         c.activation = vols.activation.clone();
         c.guest_package = vols.guest_package.clone();
         c.engine = vols.engine.clone();
@@ -354,7 +407,11 @@ impl Board for N42Board {
             "outputs": {"nand": {"files": Value::Object(nand_files)}, "kboot": file_record(c, "kboot.bin")?},
             "skip_setup": true,
             // network_tools: the network helpers are on the system volume (sideload::ITPROXY), as the runtime asks.
-            "derived": {"guest_tools": "installed", "network_tools": "system"},
+            "derived": if self.profile == Profile::Ios10 {
+                json!({"guest_tools": "installed", "network_tools": "system"})
+            } else {
+                json!({"guest_tools": "installed"})
+            },
             "machine": Value::Object(machine),
         }))
     }

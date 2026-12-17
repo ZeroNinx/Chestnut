@@ -47,6 +47,7 @@ pub mod decrypt;
 pub mod devicetree;
 pub mod entry;
 pub mod error;
+mod file_lock;
 pub mod files;
 pub mod fitcheck;
 pub mod guest_archive;

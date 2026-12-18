@@ -11180,7 +11180,7 @@
    "data_size": "partition",
    "boot": "kboot",
    "options": {
-    "ca_ogl": false,
+    "ca_ogl": true,
     "appsync": true
    }
   },
@@ -11192,7 +11192,7 @@
    "peak_bytes": 10039651982,
    "seconds": 180
   },
-  "status_note": "Linux Home screen, touch, and IPA installation verified with software rendering. App compatibility, graphics acceleration, external network and other platforms untested."
+  "status_note": "Linux Home screen, touch, shared OpenGLES/CoreAnimation, and IPA installation verified. App compatibility, external network and other platforms untested."
  },
  {
   "id": "n42ap-14G61",

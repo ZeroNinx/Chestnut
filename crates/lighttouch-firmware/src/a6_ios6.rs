@@ -1,4 +1,4 @@
-//! Minimal 10B350 volumes: native kernel/graphics, software CoreAnimation, and the qualified activation candidate.
+//! Minimal 10B350 volumes: native kernel, shared OpenGLES/CoreAnimation, and the qualified activation candidate.
 //! iOS 10's trust table, migration records and SideloadTools edits do not apply to this build.
 use crate::activation;
 use crate::codesign;
@@ -68,8 +68,9 @@ fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> 
             .and_then(Value::as_dictionary_mut)
             .ok_or_else(|| invalid("missing UI job"))?;
         let env = plistedit::dict(job, "EnvironmentVariables");
-        for key in ["CA_ENABLE_OGL", "MBX2D_PAGE_FLIP"] {
-            env.insert(key.into(), "0".into());
+        env.remove("CA_ENABLE_OGL");
+        for (key, value) in system_edits::SB_ENV_CA_OGL {
+            env.insert(key.into(), value.into());
         }
         edited.push((path, job.clone()));
     }
@@ -152,7 +153,7 @@ pub fn volumes(
     let layout = crate::a6_storage::A6StorageLayout::standard();
     let system = i.out.join("system.img");
     let data = i.out.join("data.img");
-    log("Extracting the iOS 6 system volume (software CoreAnimation; shared AppSync)");
+    log("Extracting the iOS 6 system volume (shared GL CoreAnimation and AppSync)");
     crate::udif::extract_rootfs(&i.decrypted.join("rootfs.dmg"), &system)?;
     Editor::grow(&system, layout.system_bytes)?;
     let mut ed = Editor::open(&system)?;
@@ -177,6 +178,24 @@ pub fn volumes(
     let agent = std::fs::read(i.helpers.join("it_agent"))?;
     codesign::verified_code_directories(&agent)?;
     fit.check(fitcheck::loads("it_agent", &agent, &fw, None), true, "not installed")?;
+    let (engine, gl_owned) = system_edits::install_ca_ogl(&mut ed, i.helpers, &fw, fit, log)?;
+    let front_end = std::fs::read(i.helpers.join(system_edits::helpers::OPENGLES))?;
+    fit.check(
+        fitcheck::environment(
+            &fw,
+            &[system_edits::SB_ENV_CA_OGL.iter().map(|(key, _)| key.to_string()).collect()],
+            &[(system_edits::helpers::OPENGLES.into(), front_end)],
+        ),
+        false,
+        "kept: a switch nothing reads is inert",
+    )?;
+    let gl_test = if i.gl_test {
+        let bytes = std::fs::read(i.helpers.join(system_edits::helpers::GL_TEST.0))?;
+        fit.check(fitcheck::loads("it_gltest", &bytes, &fw, None), true, "not installed")?;
+        Some(bytes)
+    } else {
+        None
+    };
     if i.appsync {
         fitcheck::check_app_sync(fit, &fw, i.helpers, system_edits::helpers::APPSYNC)?;
     } else {
@@ -195,6 +214,20 @@ pub fn volumes(
         add_jailbreak_jobs(&ed, &mut launchd)?;
     }
     let mut jobs = prepare_jobs(&mut launchd)?;
+    if i.gl_test {
+        let path = format!("System/Library/LaunchDaemons/{}", system_edits::helpers::GL_TEST_JOB);
+        let bytes = std::fs::read(i.helpers.join(system_edits::helpers::GL_TEST_JOB))?;
+        let job = Value::from_reader(Cursor::new(bytes))
+            .map_err(|e| invalid(&format!("GL fixture job: {e}")))?
+            .into_dictionary()
+            .ok_or_else(|| invalid("invalid GL fixture job"))?;
+        launchd
+            .get_mut("LaunchDaemons")
+            .and_then(Value::as_dictionary_mut)
+            .ok_or_else(|| invalid("missing LaunchDaemons"))?
+            .insert(format!("/{path}"), Value::Dictionary(job.clone()));
+        jobs.push((path, job));
+    }
     if i.appsync {
         let cache = system_edits::dyld_cache("armv7s");
         let (_, name) =
@@ -208,6 +241,10 @@ pub fn volumes(
     let keyboards = KeyboardCatalog::read(&ed);
     let formats = crate::setup::region_formats(&ed);
     let mut root_owned = vec![LOCKDOWND.to_string(), sideload::XPCD_CACHE.into(), sideload::AGENT.1.into()];
+    root_owned.extend(gl_owned);
+    if gl_test.is_some() {
+        root_owned.push(system_edits::helpers::GL_TEST.1.into());
+    }
     if i.appsync {
         root_owned.push(system_edits::APPSYNC_PATH.into());
     }
@@ -220,6 +257,9 @@ pub fn volumes(
     }
     ed.mkdirs("usr/local/bin")?;
     ed.write(sideload::AGENT.1, agent, Some(0o755))?;
+    if let Some(bytes) = gl_test {
+        ed.write(system_edits::helpers::GL_TEST.1, bytes, Some(system_edits::helpers::GL_TEST.2))?;
+    }
     ed.mkdirs("System/Library/Caches/com.apple.xpcd")?;
     ed.write(sideload::XPCD_CACHE, standalone, Some(0o755))?;
     system_edits::set_override_switch(&mut ed, sideload::XPCD_CACHE)?;
@@ -289,12 +329,12 @@ pub fn volumes(
         i.out.join("activation.json"),
         serde_json::to_vec_pretty(&activated.record()).map_err(|e| invalid(&e.to_string()))?,
     )?;
-    log("10B350 volumes built; stock kernel and OpenGLES retained, no iOS 10 migration or trust edits");
+    log("10B350 volumes built; stock kernel retained, shared OpenGLES installed, no iOS 10 migration or trust edits");
     Ok(system_edits::Built {
         system,
         data,
         activation: Some(activated),
-        engine: None,
+        engine: Some(engine),
         guest_package: None,
         notes: Vec::new(),
     })
@@ -387,6 +427,10 @@ mod tests {
         codesign::verified_code_directories(&agent).unwrap();
         let fit = fitcheck::loads("it_agent", &agent, &fw, None);
         assert!(fit.fits, "{fit:?}");
+        let front_end = std::fs::read(helpers.join(system_edits::helpers::OPENGLES)).unwrap();
+        let names = std::fs::read_to_string(helpers.join("gles-names.h")).unwrap();
+        let fit = fitcheck::gles_front_end(&fw, &front_end, &names);
+        assert!(fit.fits, "{fit:?}");
         fitcheck::check_app_sync(&fitcheck::Log::new(|_| {}), &fw, &helpers, system_edits::helpers::APPSYNC).unwrap();
         let original = fw.root.read(LOCKDOWND).unwrap();
         assert_eq!(files::sha256(&original), ORIGINAL_LOCKDOWND);
@@ -403,6 +447,7 @@ mod tests {
                 Value::Dictionary(plistedit::dictionary([
                     ("Label", name.into()),
                     ("StandardOutPath", "/var/log/native-ui.log".into()),
+                    ("EnvironmentVariables", Value::Dictionary(plistedit::dictionary([("CA_ENABLE_OGL", "0".into())]))),
                 ])),
             );
         }
@@ -416,7 +461,9 @@ mod tests {
         assert_eq!(jobs.len(), 4);
         for name in UI_JOBS {
             let job = jobs[&format!("/System/Library/LaunchDaemons/{name}")].as_dictionary().unwrap();
-            assert_eq!(job["EnvironmentVariables"].as_dictionary().unwrap()["CA_ENABLE_OGL"].as_string(), Some("0"));
+            let env = job["EnvironmentVariables"].as_dictionary().unwrap();
+            assert!(env.get("CA_ENABLE_OGL").is_none());
+            assert_eq!(env["MBX2D_PAGE_FLIP"].as_string(), Some("0"));
             assert_eq!(job["StandardOutPath"].as_string(), Some("/var/log/native-ui.log"));
             assert!(!job.contains_key("StandardErrorPath"));
         }

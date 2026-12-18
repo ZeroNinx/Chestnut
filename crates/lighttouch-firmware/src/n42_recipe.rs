@@ -230,9 +230,9 @@ impl Board for N42Board {
         vec!["kboot.bin".to_string()]
     }
     fn check(&mut self, c: &mut Context) -> Result<()> {
-        if self.profile == Profile::Ios6 && self.recipe.option("ca_ogl") != Some(false) {
+        if self.profile == Profile::Ios6 && self.recipe.option("ca_ogl") != Some(true) {
             return Err(crate::unsupported!(
-                "iPhone 5 iOS 6 requires explicit software rendering (ca_ogl=false); accelerated graphics are not qualified yet"
+                "iPhone 5 iOS 6 requires the shared GL CoreAnimation pipeline (ca_ogl=true)"
             ));
         }
         if self.profile == Profile::Ios6 && !c.o.apps.is_empty() {
@@ -250,12 +250,16 @@ impl Board for N42Board {
         }
         self.helper_hardware = Some(c.o.helper.hardware(machine::Board::N42)?);
         let mut required = if self.profile == Profile::Ios6 {
-            vec!["it_initialize", "it_agent", "launchd-cache-template"]
+            vec!["it_initialize", "it_agent", "launchd-cache-template", "OpenGLES", "gles-names.h"]
         } else {
             GUEST_TOOLS.to_vec()
         };
         if self.profile == Profile::Ios6 && self.recipe.option("appsync") == Some(true) {
             required.push(crate::system_edits::helpers::APPSYNC);
+        }
+        if self.profile == Profile::Ios6 && self.recipe.option("gl_test") == Some(true) {
+            required.push(crate::system_edits::helpers::GL_TEST.0);
+            required.push(crate::system_edits::helpers::GL_TEST_JOB);
         }
         let missing: Vec<&str> = required.iter().copied().filter(|n| !c.o.guest_tools.join(n).is_file()).collect();
         if !missing.is_empty() {
@@ -282,6 +286,7 @@ impl Board for N42Board {
         let inputs = crate::a6_preparation::Inputs {
             jailbreak: c.cydia.as_deref(),
             appsync: self.recipe.option("appsync") == Some(true),
+            gl_test: self.recipe.option("gl_test") == Some(true),
             ipsw: &c.o.ipsw,
             decrypted: c.decrypted()?,
             helpers: &c.o.guest_tools,
@@ -408,6 +413,7 @@ impl Board for N42Board {
             },
             "outputs": {"nand": {"files": Value::Object(nand_files)}, "kboot": file_record(c, "kboot.bin")?},
             "skip_setup": true,
+            "gl_test": self.profile == Profile::Ios6 && self.recipe.option("gl_test") == Some(true),
             // network_tools: the network helpers are on the system volume (sideload::ITPROXY), as the runtime asks.
             "derived": if self.profile == Profile::Ios10 {
                 json!({"guest_tools": "installed", "network_tools": "system"})
@@ -450,10 +456,12 @@ mod tests {
     }
 
     #[test]
-    fn ios6_enables_shared_appsync() {
+    fn ios6_enables_shared_services() {
         let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Portable/firmware/firmware-catalog.json");
         let entry = crate::entry::Entry::load_from_catalog(&catalog, "n42ap-10B350").unwrap();
-        assert_eq!(entry.recipe.unwrap().option("appsync"), Some(true));
+        let recipe = entry.recipe.unwrap();
+        assert_eq!(recipe.option("appsync"), Some(true));
+        assert_eq!(recipe.option("ca_ogl"), Some(true));
     }
 
     #[test]

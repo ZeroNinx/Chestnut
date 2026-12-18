@@ -21,6 +21,8 @@ pub struct Inputs<'a> {
     pub jailbreak: Option<&'a Path>,
     /// The recipe's shared installation-service interposition.
     pub appsync: bool,
+    /// Install the shared GL fixture for a test device.
+    pub gl_test: bool,
     pub ipsw: &'a Path,
     pub decrypted: &'a Path,
     pub helpers: &'a Path,

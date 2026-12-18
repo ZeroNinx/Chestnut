@@ -288,6 +288,13 @@ pub fn volumes(
         ]
         .map(String::from),
     );
+    let modem = crate::baseband::install_mav5(&crate::ipsw::Ipsw::open(i.ipsw)?, "n42ap", &mut ed)?;
+    log(&format!("Original modem firmware: {} files", modem.len()));
+    root_owned.extend(modem);
+    root_owned.extend(
+        ["usr/local/standalone", "usr/local/standalone/firmware", "usr/local/standalone/firmware/Baseband"]
+            .map(String::from),
+    );
     ed.commit()?;
     let native = Volume::open(&system, true)?;
     native.set_owner(&root_owned.iter().map(String::as_str).collect::<Vec<_>>(), 0, 0, None, None)?;

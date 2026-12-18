@@ -86,6 +86,21 @@ fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> 
     Ok(edited)
 }
 
+fn disable_bluetooth_job(metadata: &mut Dictionary) -> Result<(String, Dictionary)> {
+    let path = system_edits::BT_JOB;
+    let job = metadata
+        .get_mut("LaunchDaemons")
+        .and_then(Value::as_dictionary_mut)
+        .ok_or_else(|| invalid("missing LaunchDaemons"))?
+        .get_mut(&format!("/{path}"))
+        .and_then(Value::as_dictionary_mut)
+        .ok_or_else(|| invalid("missing BTServer job"))?;
+    // The n42 engine has no Bluetooth HCI. Without Substrate BlueTool waits forever for HCI_Reset;
+    // with Substrate its sandbox rejects the inserted dylib and launchd respawns it all session.
+    job.insert("Disabled".into(), true.into());
+    Ok((path.into(), job.clone()))
+}
+
 fn cache_current_job(ed: &Editor, metadata: &mut Dictionary, path: &str) -> Result<Dictionary> {
     let job = plistedit::read(ed, path)?.ok_or_else(|| invalid("invalid edited launchd job"))?;
     let key = format!("/{path}");
@@ -214,6 +229,7 @@ pub fn volumes(
         add_jailbreak_jobs(&ed, &mut launchd)?;
     }
     let mut jobs = prepare_jobs(&mut launchd)?;
+    jobs.push(disable_bluetooth_job(&mut launchd)?);
     if i.gl_test {
         let path = format!("System/Library/LaunchDaemons/{}", system_edits::helpers::GL_TEST_JOB);
         let bytes = std::fs::read(i.helpers.join(system_edits::helpers::GL_TEST_JOB))?;
@@ -372,6 +388,21 @@ mod tests {
         );
         drop(ed);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn bluetooth_job_is_disabled_in_the_native_cache() {
+        let path = system_edits::BT_JOB;
+        let original = plistedit::dictionary([("Label", "com.apple.BTServer".into()), ("KeepAlive", true.into())]);
+        let mut cached = Dictionary::new();
+        cached.insert(format!("/{path}"), Value::Dictionary(original));
+        let mut metadata = plistedit::dictionary([("LaunchDaemons", Value::Dictionary(cached))]);
+        let (edited_path, edited) = disable_bluetooth_job(&mut metadata).unwrap();
+        assert_eq!(edited_path, path);
+        assert_eq!(edited["Disabled"].as_boolean(), Some(true));
+        assert_eq!(edited["KeepAlive"].as_boolean(), Some(true));
+        assert_eq!(metadata["LaunchDaemons"].as_dictionary().unwrap()[&format!("/{path}")], Value::Dictionary(edited));
+        assert!(disable_bluetooth_job(&mut Dictionary::new()).is_err());
     }
 
     #[test]

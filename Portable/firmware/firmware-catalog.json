@@ -11192,7 +11192,7 @@
    "peak_bytes": 10039651982,
    "seconds": 180
   },
-  "status_note": "Linux Home screen, touch, shared OpenGLES/CoreAnimation, and IPA installation verified. App compatibility, external network and other platforms untested."
+  "status_note": "Experimental. Native boot, touch, shared OpenGLES/CoreAnimation, IPA installation and network setup verified. Prepare with guest tools serial 59; existing prepared bases do not receive its baked GL components automatically. App compatibility and other platforms untested."
  },
  {
   "id": "n42ap-14G61",

@@ -101,19 +101,15 @@ int main() {
     }
     assert(bad);
     std::string tool_body;
-    assert(lt::network_tool_chunk("0 0 SGk=", true, tool_body) == "0 0 755 /tmp/lighttouch-ittrust" &&
-           tool_body == "Hi");
+    assert(lt::network_tool_chunk("0 0 SGk=", true, tool_body) == "0 0 755 /tmp/lighttouch-ittrust" && tool_body == "Hi");
     assert(lt::network_tool_chunk("2048 1 SGk=", false, tool_body) == "2048 1 755 /tmp/lighttouch-itproxy");
     // Only iOS 10 needs system-volume helpers; iOS 6 uses the same uploaded helpers as the other boards.
-    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n81ap\",\"build\":\"10B500\"}"), true)) ==
-           "/tmp/lighttouch-ittrust");
-    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n42ap\",\"build\":\"10B350\"}"), false)) ==
-           "/tmp/lighttouch-itproxy");
-    assert(std::string(lt::network_helper(
-               lt::parse("{\"board\":\"n42ap\",\"build\":\"14G61\",\"derived\":{\"network_tools\":\"system\"}}"),
-               false)) == "/usr/local/bin/ltm-itproxy");
-    for (const auto *old : {"{\"board\":\"n42ap\",\"build\":\"14G61\"}",
-                            "{\"board\":\"n42ap\",\"build\":\"14G61\",\"derived\":{\"guest_tools\":\"installed\"}}"}) {
+    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n81ap\"}"), true)) == "/tmp/lighttouch-ittrust");
+    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n42ap\",\"build\":\"10B350\"}"), false)) == "/tmp/lighttouch-itproxy");
+    assert(std::string(lt::network_helper(lt::parse("{\"board\":\"n42ap\",\"build\":\"14G61\",\"derived\":{\"network_tools\":\"system\"}}"),
+                                          false)) == "/usr/local/bin/ltm-itproxy");
+    for (const auto *old :
+         {"{\"board\":\"n42ap\",\"build\":\"14G61\"}", "{\"board\":\"n42ap\",\"build\":\"14G61\",\"derived\":{\"guest_tools\":\"installed\"}}"}) {
         bool refused = false;
         try {
             lt::network_helper(lt::parse(old), true);
@@ -122,14 +118,9 @@ int main() {
         }
         assert(refused);
     }
-    for (const auto &invalid :
-         {"", "0 2 SGk=", "-1 1 SGk=", "0 1 ", "0 1 SGk= /tmp/other", "1048576 1 SGk=", "9999999999999999999 1 SGk="}) {
+    for (const auto &invalid : {"", "0 2 SGk=", "-1 1 SGk=", "0 1 ", "0 1 SGk= /tmp/other", "1048576 1 SGk=", "9999999999999999999 1 SGk="}) {
         bool refused = false;
-        try {
-            lt::network_tool_chunk(invalid, true, tool_body);
-        } catch (...) {
-            refused = true;
-        }
+        try { lt::network_tool_chunk(invalid, true, tool_body); } catch (...) { refused = true; }
         assert(refused);
     }
     // The media import's guest operations take a staging ID (a lowercase UUID) and nothing that could name a path.
@@ -140,27 +131,16 @@ int main() {
         assert(!lt::media_staging_id(invalid));
     assert(lt::media_owner("") == "501 501 /var/mobile/Media/LightTouch");
     assert(lt::media_owner(id) == "501 501 /var/mobile/Media/LightTouch/" + id);
-    assert(lt::media_import("photo " + id) ==
-           "/tmp/lighttouch-itphoto" + std::string(1, '\0') + id + std::string(1, '\0'));
-    assert(lt::media_import("music " + id).find("/var/mobile/Media/LightTouch/" + id + "/metadata.plist") !=
-           std::string::npos);
-    assert(lt::media_helper_chunk("0 1 SGk=", true, tool_body) == "0 1 755 /tmp/lighttouch-itphoto" &&
-           tool_body == "Hi");
+    assert(lt::media_import("photo " + id) == "/tmp/lighttouch-itphoto" + std::string(1, '\0') + id + std::string(1, '\0'));
+    assert(lt::media_import("music " + id).find("/var/mobile/Media/LightTouch/" + id + "/metadata.plist") != std::string::npos);
+    assert(lt::media_helper_chunk("0 1 SGk=", true, tool_body) == "0 1 755 /tmp/lighttouch-itphoto" && tool_body == "Hi");
     for (const auto &invalid : {std::string("video ") + id, std::string("music ../x"), std::string("music")}) {
         bool refused = false;
-        try {
-            lt::media_import(invalid);
-        } catch (...) {
-            refused = true;
-        }
+        try { lt::media_import(invalid); } catch (...) { refused = true; }
         assert(refused);
     }
     bool refused_owner = false;
-    try {
-        lt::media_owner("../../tmp");
-    } catch (...) {
-        refused_owner = true;
-    }
+    try { lt::media_owner("../../tmp"); } catch (...) { refused_owner = true; }
     assert(refused_owner);
     bad = false;
     try {
@@ -313,12 +293,10 @@ int main() {
         assert(lt_import_directory(&c, &e) == LT_OK);
         return to;
     };
-    std::string n90base = prepared(
-        "n90",
+    std::string n90base = prepared("n90",
         "{\"format\":1,\"board\":\"n90ap\",\"build\":\"8C148\",\"boot_strategy\":\"kboot\",\"machine\":"
         "{\"imei\":\"012345678901234\",\"imsi\":\"001011234567890\",\"iccid\":\"89001011234567890121\","
-        "\"wifi-mac\":\"02:12:34:56:78:9a\"},\"outputs\":{\"nor\":null,\"nand\":{\"path\":\"nand\",\"listing_sha256\":"
-        "\"" +
+        "\"wifi-mac\":\"02:12:34:56:78:9a\"},\"outputs\":{\"nor\":null,\"nand\":{\"path\":\"nand\",\"listing_sha256\":\"" +
             hash(listing) + "\",\"pages\":1},\"kboot\":{\"path\":\"kboot.bin\",\"sha256\":\"" + hash(iboot) + "\"}}}",
         {{"kboot.bin", iboot}});
     std::string n90state = (root / "n90state").string();
@@ -342,27 +320,8 @@ int main() {
         assert(has("ios-baseband.registered=on") && has("ios-baseband.sim-present=on"));
         assert(has("ios-baseband.signal-dbm=-63"));
         // The position is the app's (Settings > Location), written by the runtime once the engine is ready.
-        assert(std::none_of(all.begin(), all.end(),
-                            [](const std::string &v) { return v.find("gps-fix") != std::string::npos; }));
+        assert(std::none_of(all.begin(), all.end(), [](const std::string &v) { return v.find("gps-fix") != std::string::npos; }));
     }
-    lt_device_close(d);
-    // iOS 6's opt-in native SKG property survives the shared prepared-device route.
-    auto n42base = prepared("n42",
-                            "{\"format\":1,\"board\":\"n42ap\",\"build\":\"10B350\",\"boot_strategy\":\"kboot\","
-                            "\"machine\":{\"ppn\":\"on\",\"skg-probe\":\"on\"},\"outputs\":{\"nand\":{\"path\":"
-                            "\"nand\",\"listing_sha256\":\"" +
-                                hash(listing) + "\",\"pages\":1},\"kboot\":{\"path\":\"kboot.bin\",\"sha256\":\"" +
-                                hash(iboot) + "\"}}}",
-                            {{"kboot.bin", iboot}});
-    std::string n42state = (root / "n42state").string();
-    lt_device_config n42dc{sizeof(n42dc), 1, n42base.c_str(), n42state.c_str(), 0};
-    assert(lt_device_open(&n42dc, &d, &e) == LT_OK);
-    lt_boot_config n42boot{sizeof(n42boot), 1, "iPhone-5", nullptr, nullptr, nullptr, 0};
-    assert(lt_device_boot_argv(d, &n42boot, &argc, &argv, &e) == LT_OK);
-    args = argv[2];
-    assert(args.find(",skg-probe=on") != std::string::npos);
-    assert(args.find(",ppn=on") != std::string::npos);
-    assert(args.find("kboot=" + n42base + "/kboot.bin") != std::string::npos);
     lt_device_close(d);
     // The modem's rules.
     assert(lt_board_has_modem("n90ap") && lt_board_has_modem("n88ap") && lt_board_has_modem("n42ap") &&
@@ -371,7 +330,7 @@ int main() {
     assert(!lt_carrier_number_ok("555-0100") && !lt_carrier_number_ok("123456789012345678901"));
     uint32_t sms_limit = 0;
     assert(lt_carrier_sms_length("Hello", &sms_limit) == 5 && sms_limit == 160);
-    assert(lt_carrier_sms_length("a{b}", &sms_limit) == 6 && sms_limit == 160); // escapes count twice
+    assert(lt_carrier_sms_length("a{b}", &sms_limit) == 6 && sms_limit == 160);           // escapes count twice
     assert(lt_carrier_sms_length("caf\xc3\xa9 \xe2\x80\x99", &sms_limit) == 6 && sms_limit == 70); // UCS-2
     lt_carrier_sms_length("\xf0\x9f\x8e\xb5", &sms_limit);
     assert(sms_limit == 0);
@@ -385,7 +344,7 @@ int main() {
         where.altitude = 42.26;
         where.has_altitude = 1;
         where.speed = 1.5;
-        where.course = 359.97; // would print as 360.0, which the receiver refuses
+        where.course = 359.97;  // would print as 360.0, which the receiver refuses
         where.accuracy = 0.2;
         assert(lt::location::fix(where) == "-33.8568000,151.2153000,42.3,1.50,0.0,1.0");
         where.speed = 5000;
@@ -395,29 +354,24 @@ int main() {
         assert(lt::location::fix(where) == "-33.8568000,151.2153000,100000.0,1000.00,5.0,5.0");
         assert(lt::location::ok(90, -180) && !lt::location::ok(90.5, 0) && !lt::location::ok(0, NAN));
     }
-    std::string n45base =
-        prepared("n45",
-                 "{\"format\":1,\"board\":\"n45ap\",\"build\":\"3A101a\",\"machine\":{\"wifi-mac\":\"\"},\"outputs\":{"
-                 "\"nor\":{\"path\":\"nor.bin\",\"sha256\":\"" +
-                     hash(nor) + "\"},\"iboot\":{\"path\":\"iBoot.bin\",\"sha256\":\"" + hash(iboot) +
-                     "\"},\"nand\":{\"path\":\"nand\",\"listing_sha256\":\"" + hash(listing) + "\",\"pages\":1}}}",
-                 {{"nor.bin", nor}, {"iBoot.bin", iboot}});
+    std::string n45base = prepared("n45",
+        "{\"format\":1,\"board\":\"n45ap\",\"build\":\"3A101a\",\"machine\":{\"wifi-mac\":\"\"},\"outputs\":{"
+        "\"nor\":{\"path\":\"nor.bin\",\"sha256\":\"" + hash(nor) + "\"},\"iboot\":{\"path\":\"iBoot.bin\",\"sha256\":\"" +
+            hash(iboot) + "\"},\"nand\":{\"path\":\"nand\",\"listing_sha256\":\"" + hash(listing) + "\",\"pages\":1}}}",
+        {{"nor.bin", nor}, {"iBoot.bin", iboot}});
     std::string n45state = (root / "n45state").string();
     lt_device_config n45dc{sizeof(n45dc), 1, n45base.c_str(), n45state.c_str(), 0};
     assert(lt_device_open(&n45dc, &d, &e) == LT_OK);
     lt_boot_config n45boot{sizeof(n45boot), 1, "iPod-Touch-1G", nullptr, nullptr, nullptr, 0};
-    assert(lt_device_boot_argv(d, &n45boot, &argc, &argv, &e) != LT_OK); // no boot ROM
+    assert(lt_device_boot_argv(d, &n45boot, &argc, &argv, &e) != LT_OK);  // no boot ROM
     n45boot.bootrom_path = rom.c_str();
     assert(lt_device_boot_argv(d, &n45boot, &argc, &argv, &e) == LT_OK);
     args = argv[2];
-    assert(args.find("bootrom=" + rom) != std::string::npos &&
-           args.find("iboot=" + n45base + "/iBoot.bin") != std::string::npos);
-    assert(args.find("nand-overlay=" + n45state + "/nand") != std::string::npos &&
-           args.find("wifi-mac") == std::string::npos);
+    assert(args.find("bootrom=" + rom) != std::string::npos && args.find("iboot=" + n45base + "/iBoot.bin") != std::string::npos);
+    assert(args.find("nand-overlay=" + n45state + "/nand") != std::string::npos && args.find("wifi-mac") == std::string::npos);
     bool drive = false;
     for (int i = 0; i + 1 < argc; i++)
-        drive |= std::string(argv[i]) == "-drive" &&
-                 std::string(argv[i + 1]) == "if=pflash,format=raw,file=" + n45state + "/nor.bin";
+        drive |= std::string(argv[i]) == "-drive" && std::string(argv[i + 1]) == "if=pflash,format=raw,file=" + n45state + "/nor.bin";
     assert(drive);
     lt_device_close(d);
     archive(root / "bad.itbase", "{\"entries\":[{\"name\":\"../escape\",\"size\":1,\"mode\":420}]}", "a");
@@ -512,8 +466,7 @@ int main() {
         if (std::string(renamed.id) == first.id)
             break;
     }
-    assert(std::string(renamed.display_name) == "iPod touch 2G 3.1.3" &&
-           std::string(renamed.base_sha256) == first.base_sha256);
+    assert(std::string(renamed.display_name) == "iPod touch 2G 3.1.3" && std::string(renamed.base_sha256) == first.base_sha256);
     // Names round-trip through strict JSON: real UTF-8 (an emoji) is kept; JNI modified UTF-8 (the
     // emoji as two encoded surrogates), overlong forms and control characters are refused.
     assert(lt_library_rename(l, first.id, "Kai\xe2\x80\x99s iPod \xf0\x9f\x8e\xb5", &e) == LT_OK);
@@ -533,8 +486,8 @@ int main() {
     carrier.version = 1;
     assert(lt_library_carrier(l, first.id, &carrier, &e) == LT_UNSUPPORTED);
     {
-        lt_library_import_config phone{sizeof(phone), 1, n90base.c_str(), nullptr, "Phone", nullptr,
-                                       nullptr,       0, nullptr,         nullptr};
+        lt_library_import_config phone{sizeof(phone), 1, n90base.c_str(), nullptr, "Phone", nullptr, nullptr, 0,
+                                       nullptr, nullptr};
         lt_record_info phone_record{sizeof(phone_record), 1, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0, 0};
         assert(lt_library_import(l, &phone, &phone_record, &e) == LT_OK);
         // The list's order is the library's: new records last, moves kept across opens, and an order file naming

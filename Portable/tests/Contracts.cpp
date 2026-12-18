@@ -323,6 +323,24 @@ int main() {
         assert(std::none_of(all.begin(), all.end(), [](const std::string &v) { return v.find("gps-fix") != std::string::npos; }));
     }
     lt_device_close(d);
+    // iOS 6's opt-in native SKG property survives the shared prepared-device route.
+    auto n42base = prepared("n42",
+                            "{\"format\":1,\"board\":\"n42ap\",\"build\":\"10B350\",\"boot_strategy\":\"kboot\","
+                            "\"machine\":{\"ppn\":\"on\",\"skg-probe\":\"on\"},\"outputs\":{\"nand\":{\"path\":"
+                            "\"nand\",\"listing_sha256\":\"" +
+                                hash(listing) + "\",\"pages\":1},\"kboot\":{\"path\":\"kboot.bin\",\"sha256\":\"" +
+                                hash(iboot) + "\"}}}",
+                            {{"kboot.bin", iboot}});
+    std::string n42state = (root / "n42state").string();
+    lt_device_config n42dc{sizeof(n42dc), 1, n42base.c_str(), n42state.c_str(), 0};
+    assert(lt_device_open(&n42dc, &d, &e) == LT_OK);
+    lt_boot_config n42boot{sizeof(n42boot), 1, "iPhone-5", nullptr, nullptr, nullptr, 0};
+    assert(lt_device_boot_argv(d, &n42boot, &argc, &argv, &e) == LT_OK);
+    args = argv[2];
+    assert(args.find(",skg-probe=on") != std::string::npos);
+    assert(args.find(",ppn=on") != std::string::npos);
+    assert(args.find("kboot=" + n42base + "/kboot.bin") != std::string::npos);
+    lt_device_close(d);
     // The modem's rules.
     assert(lt_board_has_modem("n90ap") && lt_board_has_modem("n88ap") && lt_board_has_modem("n42ap") &&
            !lt_board_has_modem("n81ap"));

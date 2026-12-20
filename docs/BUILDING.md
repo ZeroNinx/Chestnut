@@ -102,7 +102,7 @@ tracked). The defaults are the development machine's paths.
 | `LT_GUEST_TOOLS` | `build/firmware-tools` | the guest tools the APK carries (`-PguestToolsDir`): `armv6.itpack` and `armv7.itpack`, which new devices get, and the helpers IPSW preparation installs (`it_seal` and the rest; `scripts/build.sh firmware-tools` on the Mac) |
 | `LT_ANDROID_ENGINE` | unset (build it) | an `android-engine` output folder (holding `arm64-v8a/`) for `android` to package instead of building the engine |
 | `LT_ANDROID_USB` | unset (build it) | a folder holding `libusbmuxd_qemu.so` for `android` to package instead of building `android-usb` |
-| `LT_APP_ID_SUFFIX`, `LT_APP_LABEL` | none, `Chestnut` | a test APK that installs beside the regular app (e.g. `.fwkit`; its own data) and its launcher name |
+| `LT_APP_ID_SUFFIX`, `LT_APP_LABEL` | `.zeroninex`, `ChestnutZ` | the fork's application ID is `org.lighttouch.android.zeroninex`; override the suffix for another side-by-side test install and the label for its launcher name |
 | `LT_CCACHE` | on | `off` builds the engine without ccache; when ccache is installed, every engine build goes through it, so worktrees and clean rebuilds share objects (a new build folder picks it up at configure). Cargo can share crates the same way with `rustc-wrapper = "sccache"` in `~/.cargo/config.toml` |
 | `LT_MAC` | unset | `user@host` of a Mac for `guest-package` and `ltbench` |
 | `LT_MAC_DEVELOPER_DIR`, `LT_MAC_IPAD_SDK` | Xcode.app; `~/Developer/ipod2g-re/OldSDK/iPhoneOS3.2.sdk` on the Mac | see the Mac below |

@@ -21,8 +21,8 @@ android {
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        // -PappIdSuffix=.name installs a test build beside the regular app (its own data); -PappLabel names it.
-        applicationId = "org.lighttouch.android" + providers.gradleProperty("appIdSuffix").orElse("").get()
+        // -PappIdSuffix overrides the fork's suffix (empty selects the upstream package); -PappLabel names it.
+        applicationId = "org.lighttouch.android" + providers.gradleProperty("appIdSuffix").orElse(".zeroninex").get()
         minSdk = 29
         targetSdk = 35
         versionCode = 16
@@ -38,7 +38,7 @@ android {
     buildTypes { getByName("debug") { isDebuggable = providers.gradleProperty("debuggable").orElse("true").get().toBoolean() } }
     // -Pprofileable=true lets simpleperf attach from adb shell to a non-debuggable build (perf runs only).
     defaultConfig { manifestPlaceholders["profileable"] = providers.gradleProperty("profileable").orElse("false").get() }
-    defaultConfig { manifestPlaceholders["appLabel"] = providers.gradleProperty("appLabel").orElse("Chestnut").get() }
+    defaultConfig { manifestPlaceholders["appLabel"] = providers.gradleProperty("appLabel").orElse("ChestnutZ").get() }
     buildFeatures { compose = true; aidl = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

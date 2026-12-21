@@ -19,7 +19,7 @@ use crate::error::{Code, Error, Result};
 use crate::fitcheck;
 use crate::identity::UnitIdentity;
 use crate::system_edits;
-use crate::{files, kboot, oneshot};
+use crate::{files, k48_recipe, kboot, oneshot};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,7 @@ pub const GUEST_TOOLS: &[&str] = &[
 ];
 pub const BASE_MACHINE_OPTIONS: [(&str, &str); 3] = [("ppn", "on"), ("camera", "on"), ("quiet-boot", "on")];
 pub const FIRST_BOOT_DONE: &str = "Process SpringBoard (";
+const IOS7_LOCKDOWN_WIFI_MAC: &str = "00:00:00:00:00:00";
 /// The restore boot's limit: 14G61's takes ~200 s on a Ryzen 7 3700X under Linux (120 s of it the restore job's
 /// start delay); a phone is several times slower again, so the same two hours as the first boot.
 pub const RESTORE_TIMEOUT: f64 = 7200.0;
@@ -95,6 +96,10 @@ impl N42Board {
             }
         }
         m
+    }
+
+    fn first_boot_done(&self) -> &str {
+        if self.profile == Profile::Ios7 { "SpringBoard[" } else { FIRST_BOOT_DONE }
     }
 
     pub fn records(&self) -> Result<&Path> {
@@ -160,7 +165,7 @@ impl N42Board {
             work,
             identity: ident,
         };
-        let selected = if self.profile == Profile::Ios6 {
+        let selected = if self.profile != Profile::Ios10 {
             let key =
                 c.e().keys.get("RestoreRamDisk").ok_or_else(|| crate::unsupported!("missing erase ramdisk key"))?;
             let stem = Path::new(&key.file)
@@ -175,17 +180,24 @@ impl N42Board {
         staged.stream = stream;
         // The normal boot's kernel: patch the A6 trust table while the System image is present.
         let kernel = std::fs::read(c.dec_file("kernelcache.mach")?)?;
-        let normal_kernel = if self.profile == Profile::Ios6 {
-            kernel
-        } else {
+        let normal_kernel = if self.profile == Profile::Ios10 {
             let assets = a6_assets::prepare(&kernel, &vols.system, None)?;
             a6_assets::knowing_amfid(&assets.kernel, &assets.assets)?
+        } else if self.profile == Profile::Ios7 && c.cydia.is_some() {
+            k48_recipe::jailbreak_kernel(&kernel, &|line| c.log(line))
+        } else {
+            kernel
+        };
+        let boot_args = if self.profile == Profile::Ios7 && c.cydia.is_some() {
+            format!("{} {}", self.profile.boot_args(), k48_recipe::JAILBREAK_BOOT_ARG)
+        } else {
+            self.profile.boot_args().to_string()
         };
         kboot::write_rooted(
             c.decrypted()?,
             &c.file("kboot.bin"),
             ident,
-            self.profile.boot_args(),
+            &boot_args,
             None,
             Some(&normal_kernel),
             Some("disk0s1"),
@@ -235,8 +247,8 @@ impl Board for N42Board {
                 "iPhone 5 iOS 6 requires the shared GL CoreAnimation pipeline (ca_ogl=true)"
             ));
         }
-        if self.profile == Profile::Ios6 && !c.o.apps.is_empty() {
-            return Err(crate::unsupported!("iPhone 5 iOS 6 preparation does not support preinstalled apps yet"));
+        if matches!(self.profile, Profile::Ios6 | Profile::Ios7) && !c.o.apps.is_empty() {
+            return Err(crate::unsupported!("iPhone 5 iOS 6 and iOS 7 preparation does not support preinstalled apps yet"));
         }
         let boot = self.recipe.boot.as_deref().unwrap_or("kboot");
         if self.recipe.storage != STORAGE || boot != "kboot" {
@@ -249,10 +261,14 @@ impl Board for N42Board {
             ));
         }
         self.helper_hardware = Some(c.o.helper.hardware(machine::Board::N42)?);
-        let mut required = if self.profile == Profile::Ios6 {
-            vec!["it_initialize", "it_agent", "launchd-cache-template", "OpenGLES", "gles-names.h"]
-        } else {
-            GUEST_TOOLS.to_vec()
+        let mut required = match self.profile {
+            Profile::Ios6 => vec!["it_initialize", "it_agent", "launchd-cache-template", "OpenGLES", "gles-names.h"],
+            Profile::Ios7 => {
+                let mut tools = GUEST_TOOLS.to_vec();
+                tools.extend(["OpenGLES", "gles-names.h"]);
+                tools
+            }
+            Profile::Ios10 => GUEST_TOOLS.to_vec(),
         };
         if self.profile == Profile::Ios6 && self.recipe.option("appsync") == Some(true) {
             required.push(crate::system_edits::helpers::APPSYNC);
@@ -268,8 +284,13 @@ impl Board for N42Board {
         Ok(())
     }
     fn identity(&mut self, _c: &mut Context, seed: &str, path: &Path) -> Result<Option<String>> {
-        // The UDID is the guest's own (the A6 hashes its ECID, not the IMEI): the host's pair record is named by it.
-        let ident = UnitIdentity::synthesize(seed, STORAGE, Some(MODEL_NUMBER))?.adding_imei(seed).with_a6_udid();
+        // iOS 7 lockdownd hashes its zero WiFiAddress; the interface still uses the identity's real MAC.
+        let base = UnitIdentity::synthesize(seed, STORAGE, Some(MODEL_NUMBER))?.adding_imei(seed);
+        let ident = if self.profile == Profile::Ios7 {
+            base.with_a6_udid_using_wifi(IOS7_LOCKDOWN_WIFI_MAC)
+        } else {
+            base.with_a6_udid()
+        };
         ident.write(path)?;
         let udid = ident.udid().map(str::to_string);
         self.ident = Some(ident);
@@ -299,7 +320,7 @@ impl Board for N42Board {
         };
         let mut vols = match self.profile {
             Profile::Ios6 => crate::a6_ios6::volumes(&inputs, &c.fit, &|s| c.log(s))?,
-            Profile::Ios10 => crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?,
+            Profile::Ios7 | Profile::Ios10 => crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?,
         };
         let system = c.work.join("system.img");
         let data = c.work.join("data.img");
@@ -312,10 +333,15 @@ impl Board for N42Board {
         }
         // The guest trusts Chestnut from its first start (a6_pairing): its key and pair record in Data, the host's
         // side in the prepared folder.
-        if self.profile == Profile::Ios10 {
+        if matches!(self.profile, Profile::Ios7 | Profile::Ios10) {
             let ident = self.ident.as_ref().ok_or_else(|| create::filled("the identity"))?;
             let udid = ident.udid().ok_or_else(|| create::filled("the UDID"))?;
-            let pairing = crate::a6_pairing::make(udid, ident.get("wifi-mac").unwrap_or_default(), c.now)?;
+            let wifi = if self.profile == Profile::Ios7 {
+                IOS7_LOCKDOWN_WIFI_MAC
+            } else {
+                ident.get("wifi-mac").unwrap_or_default()
+            };
+            let pairing = crate::a6_pairing::make(udid, wifi, c.now)?;
             pairing.install(&vols.data, &c.e().build)?;
             pairing.write_host(&c.o.out)?;
             c.log(&format!("Paired with Chestnut at preparation (host {})", pairing.host_id));
@@ -375,21 +401,22 @@ impl Board for N42Board {
         let imei = options.remove("imei");
         let serial = c.work.join("seal.log");
         let config = self.one_shot_config(&c.file("kboot.bin"), &c.nand, options, imei.as_deref(), &serial)?;
+        let done = self.first_boot_done();
         let (r, text) = oneshot::run_powerdown(
             &c.o.helper,
             &config.argv,
             &serial,
-            FIRST_BOOT_DONE,
+            done,
             FIRST_BOOT_POWERDOWN_DELAY,
             FIRST_BOOT_TIMEOUT,
             &|l| c.log(l),
         )?;
-        if !(r.exited && text.contains(FIRST_BOOT_DONE)) {
+        if !(r.exited && text.contains(done)) {
             return Err(Error::new(
                 Code::OneshotFailed,
                 format!(
                     "first boot: {} after {} s",
-                    if text.contains(FIRST_BOOT_DONE) { "no clean halt" } else { "no Home screen" },
+                    if text.contains(done) { "no clean halt" } else { "no Home screen" },
                     r.seconds as i64
                 ),
             ));

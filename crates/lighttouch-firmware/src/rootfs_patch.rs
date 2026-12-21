@@ -30,6 +30,8 @@ pub const PATTERN: [u8; 22] = [
 
 /// The branch slot's stock bytes: `beq.w out`, taken when a read-write mount was asked for.
 pub const BRANCH: [u8; 4] = [0x01, 0xf0, 0x22, 0x80];
+/// N42 11D257's `beq.w out`; its out block is four bytes farther than the A4 layout.
+pub const BRANCH_N42: [u8; 4] = [0x01, 0xf0, 0x26, 0x80];
 
 /// `mov.w r10, #0` (was #1): the branch no longer exits, so it must not leave EPERM behind.
 pub const CLEAR_ERROR: [u8; 4] = [0x4f, 0xf0, 0x00, 0x0a];
@@ -105,7 +107,7 @@ fn site(kernel: &[u8]) -> std::result::Result<(usize, Found), PatchError> {
         return Err(PatchError::Ambiguous);
     }
     let branch = offset + BRANCH_SLOT;
-    if kernel.get(branch..branch + BRANCH.len()) != Some(&BRANCH) {
+    if !matches!(kernel.get(branch..branch + BRANCH.len()), Some(bytes) if bytes == &BRANCH || bytes == &BRANCH_N42) {
         return Err(PatchError::BadBranch);
     }
     let address = vaddr(kernel, offset).ok_or(PatchError::NotMachO)?;
@@ -212,6 +214,17 @@ mod tests {
         let kernel = std::fs::read(path).unwrap();
         let (patched, found) = apply(&kernel).unwrap();
         assert_eq!(found.address, 0x8013252e);
+        let changed: Vec<usize> = kernel.iter().zip(&patched).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+        assert_eq!(changed.len(), 5);
+    }
+
+    #[test]
+    #[ignore = "set LTM_N42_ROOTFS_KERNEL to the decrypted N42 11D257 kernelcache.mach"]
+    fn patches_the_n42_kernel() {
+        let Ok(path) = std::env::var("LTM_N42_ROOTFS_KERNEL") else { return };
+        let kernel = std::fs::read(path).unwrap();
+        let (patched, found) = apply(&kernel).unwrap();
+        assert_eq!(found.address, 0x801341a6);
         let changed: Vec<usize> = kernel.iter().zip(&patched).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
         assert_eq!(changed.len(), 5);
     }

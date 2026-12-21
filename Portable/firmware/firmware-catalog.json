@@ -11107,6 +11107,32 @@
   "estimates": {"prepared_bytes": 1905891738, "peak_bytes": 4604616680, "seconds": 90}
  },
  {
+  "id": "n42ap-11D257",
+  "board": "n42ap",
+  "product_type": "iPhone5,2",
+  "version": "7.1.2",
+  "build": "11D257",
+  "released": "2014-06-30",
+  "status": "experimental",
+  "media": [],
+  "source": {"kind": "ipsw", "url": "https://secure-appldnld.apple.com/iOS7.1/031-4798.20140627.fpeqS/iPhone5,2_7.1.2_11D257_Restore.ipsw", "sha1": "1153d88387324db90b4b79323d304036e113829a", "bytes": 1363767072},
+  "keys": {
+   "rootfs": {"file": "058-4447-009.dmg", "key": "16f99aba62c8325456e9f9c36c9ad31b4498c6f034042540222321b81ec4734b1a3780d0"},
+   "RestoreRamDisk": {"file": "058-4276-009.dmg", "iv": "13b6456bec67fa74faada14e1c3607aa", "key": "4e0bcc542aefc750cd463f6d0ed4710f15fb0ec0d2a11d4e213b6f58c1e20e87"},
+   "UpdateRamDisk": {"file": "058-4357-009.dmg", "iv": "c609eba82fe8acb1710ec3539a1d37eb", "key": "b3070f4fb8da78d478ee2f5422b0988883f295208e78ab0d79f84ced490c22dd"},
+   "DeviceTree": {"file": "DeviceTree.n42ap.img3", "iv": "814b4f2f7ea8aa695ba9503663293222", "key": "3df14c776de506ce08353d1c87d997f6f5a75343c83f8f43d313dae058aae2bd"},
+   "kernelcache": {"file": "kernelcache.release.n42", "iv": "c7901452e5c32f32a7195a77d126e592", "key": "2697534225bb043f54c2db418b1584c969f3e4f11bca8cb1e6baffe7c815e73e"},
+   "iBoot": {"file": "iBoot.n42ap.RELEASE.img3", "iv": "422b9c5e642ff797dc38b9910f084826", "key": "b23dbe781086f6000cba372e5e8ae01c3f61c032ab1fb6729129707e3ccb9463"},
+   "LLB": {"file": "LLB.n42ap.RELEASE.img3", "iv": "aec3884b72a2bed79cdeb22dafe435ae", "key": "eab62675bf2b2f8712205da766c1b5d90e725a38200b76aa7726a2ce3cd8d173"},
+   "iBSS": {"file": "iBSS.n42ap.RELEASE.dfu", "iv": "d279e5c309be7ac035fd313958a178be", "key": "617f7e2d5d8e2940a325758cd42055b83e2e3d243f068d5a9015b0fe67bed815"},
+   "iBEC": {"file": "iBEC.n42ap.RELEASE.dfu", "iv": "1d45b6ca42dafd5d711e3d23e5fa0fc7", "key": "459912ddeeeb9d4a1c66068c8c1d8f46d8dd72e3e7dfa3ff0326f1ab6bb59c28"},
+   "AppleLogo": {"file": "applelogo@2x~iphone.s5l8950x.img3", "iv": "9e81e7de70555a77c8ca9ee14d00420b", "key": "89e683b3820c83b0971e46c28ef3f11e851a4907b85bedffa14c4ccde8e5736c"}
+  },
+  "recipe": {"name": "n42", "version": 1, "storage": "16g", "system_mib": 3072, "data_size": "partition", "boot": "kboot", "options": {"ca_ogl": true, "appsync": true}},
+  "emulator": {"min_protocol": 1},
+  "estimates": {"prepared_bytes": 3390537728, "peak_bytes": 10039651982, "seconds": 750}
+ },
+ {
   "id": "n42ap-10B350",
   "board": "n42ap",
   "product_type": "iPhone5,2",

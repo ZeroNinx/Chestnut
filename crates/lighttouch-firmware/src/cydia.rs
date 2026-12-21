@@ -9,8 +9,8 @@
 //!
 //! Substrate (MobileSubstrate 0.9.7114 and its Safe Mode extension) comes as Legacy iOS Kit adds it: cydiasubstrate.tar
 //! puts its .debs in Cydia's AutoInstall folder, which the Startup job installs with dpkg on the first boot. It goes
-//! on 3.x to 6.x; 7.x gets none (its root stays read-only, and its install script starts Substrate only from
-//! /etc/rc.d, which only a jailbreak's untether runs). On 3.x Cydia HTTPatch (cydiahttpatch.tar) points Cydia at
+//! on 3.x to 6.x; 7.x gets none because its install script starts Substrate only from /etc/rc.d, which this
+//! bootstrap does not provide. On 3.x Cydia HTTPatch (cydiahttpatch.tar) points Cydia at
 //! http, as 3.x's TLS can't reach its repositories. Patcyh, which freeze.tar carries for iOS 8.3 and later, comes
 //! out, as Legacy iOS Kit takes it out below 8.3: with Substrate it would load into installd beside AppSync.
 //!

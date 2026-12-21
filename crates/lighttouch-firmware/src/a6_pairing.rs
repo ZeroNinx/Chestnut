@@ -1,4 +1,4 @@
-//! The iPhone 5's (14G61) pairing with Chestnut, made at preparation, so the guest trusts the app from its first
+//! The iPhone 5's pairing with Chestnut, made at preparation, so the guest trusts the app from its first
 //! start and never asks "Trust This Computer?".
 //!
 //! iOS 10's lockdownd keeps its pairing key in the keychain, but when the keychain has none and
@@ -33,6 +33,9 @@ pub const PAIR_RECORDS: &str = "root/Library/Lockdown/pair_records";
 /// the roll, which would replace the key and destroy the pair records, when `uptodate` is 2.
 pub const WHO: [(&str, i64); 1] = [("com.apple.who-uptodate", 2)];
 pub const WHO_BUILDS: [&str; 2] = ["com.apple.who-uptodate_build", "com.apple.who-epoch_build"];
+/// iOS 7's equivalent post-roll state, in its older `com.apple.mobile.who` domain.
+pub const WHO_IOS7: [(&str, i64); 1] = [("com.apple.mobile.who-uptodate", 2)];
+pub const WHO_BUILDS_IOS7: [&str; 2] = ["com.apple.mobile.who-uptodate_build", "com.apple.mobile.who-epoch_build"];
 /// The prepared folder's host side: usbmuxd's pairing folder contents.
 pub const HOST_FOLDER: &str = "pairing";
 const KEY_BITS: usize = 2048;
@@ -126,11 +129,12 @@ impl Pairing {
         ed.write(DEVICE_PUBLIC_KEY, self.device_public_key.clone(), Some(0o600))?;
         ed.write(&record, xml(&self.guest_record())?, Some(0o600))?;
         crate::plistedit::seed(&mut ed, crate::setup::DATA_ARK, |d| {
-            for (k, v) in WHO {
-                d.insert(k.into(), Value::Integer(v.into()));
+            let (who, builds) = if build == "14G61" { (&WHO, &WHO_BUILDS) } else { (&WHO_IOS7, &WHO_BUILDS_IOS7) };
+            for (k, v) in who {
+                d.insert((*k).into(), Value::Integer((*v).into()));
             }
-            for k in WHO_BUILDS {
-                d.insert(k.into(), Value::from(build));
+            for k in builds {
+                d.insert((*k).into(), Value::from(build));
             }
             Ok(())
         })?;
@@ -372,6 +376,13 @@ mod tests {
         let host = dir.join(HOST_FOLDER).join(format!("{}.plist", p.udid));
         let host = Value::from_file(host).unwrap().into_dictionary().unwrap();
         assert_eq!(host.get("HostID").and_then(Value::as_string), Some(p.host_id.as_str()));
+        let data7 = dir.join("data7.img");
+        Editor::format(&data7, 64 << 20, "Data", true, 1_700_000_000).unwrap();
+        p.install(&data7, "11D257").unwrap();
+        let ed7 = Editor::open_read_only(&data7).unwrap();
+        let ark7 = crate::plistedit::read(&ed7, crate::setup::DATA_ARK).unwrap().unwrap();
+        assert_eq!(ark7.get("com.apple.mobile.who-uptodate").and_then(Value::as_signed_integer), Some(2));
+        assert_eq!(ark7.get("com.apple.mobile.who-epoch_build").and_then(Value::as_string), Some("11D257"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

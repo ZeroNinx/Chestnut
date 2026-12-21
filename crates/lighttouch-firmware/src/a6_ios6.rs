@@ -19,7 +19,7 @@ fn invalid(detail: &str) -> Error {
     crate::unsupported!("N42 iOS 6: {detail}")
 }
 
-fn metadata(fw: &Firmware) -> Result<Dictionary> {
+pub(crate) fn metadata(fw: &Firmware) -> Result<Dictionary> {
     let cache = fw.cache().ok_or_else(|| invalid("missing armv7s shared cache"))?;
     let image =
         cache.image(&format!("/{}", sideload::XPCD_CACHE)).ok_or_else(|| invalid("missing launchd cache image"))?;
@@ -140,7 +140,7 @@ fn add_jailbreak_jobs(ed: &Editor, metadata: &mut Dictionary) -> Result<()> {
     Ok(())
 }
 
-fn cache_override(template: &[u8], metadata: &Dictionary) -> Result<Vec<u8>> {
+pub(crate) fn cache_override(template: &[u8], metadata: &Dictionary) -> Result<Vec<u8>> {
     let mut bytes = template.to_vec();
     let section = codesign::sections(&bytes)
         .into_iter()

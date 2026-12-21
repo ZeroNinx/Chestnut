@@ -276,9 +276,14 @@ impl UnitIdentity {
 
     /// This identity with an A6 device's UDID (`a6_udid`) in place of the older boards' (unchanged if a field is missing).
     pub fn with_a6_udid(&self) -> UnitIdentity {
+        self.with_a6_udid_using_wifi(&self.synthesized("wifi-mac"))
+    }
+
+    /// The A6 UDID using the Wi-Fi address lockdownd reports, which can differ from the interface's hardware address.
+    pub fn with_a6_udid_using_wifi(&self, wifi_mac: &str) -> UnitIdentity {
         let mut id = self.clone();
         let (serial, ecid) = (id.synthesized("serial-number"), id.synthesized("unique-chip-id"));
-        if let Some(u) = a6_udid(&serial, &ecid, &id.synthesized("wifi-mac"), &id.synthesized("bt-mac")) {
+        if let Some(u) = a6_udid(&serial, &ecid, wifi_mac, &id.synthesized("bt-mac")) {
             id.fields.retain(|(k, _)| k != "udid");
             id.fields.push(s("udid", u));
         }
@@ -395,6 +400,15 @@ mod tests {
         assert_eq!(id.get("serial-number"), Some("8RZJCSMWNNP"));
         assert_eq!(id.with_a6_udid().udid(), Some("25f7fd1e8d8d1d3102bd68dea5f7087e6853178a"));
         assert_eq!(id.with_a6_udid().get("imei"), id.get("imei"));
+    }
+
+    #[test]
+    fn ios7_a6_udid_uses_lockdowns_zero_wifi_address() {
+        let seed = "iphone5-11D257-bd8e2ec027fd003154f2791e4884ca5f";
+        let id = UnitIdentity::synthesize(seed, "16g", Some("MD299")).unwrap().adding_imei(seed);
+        let id = id.with_a6_udid_using_wifi("00:00:00:00:00:00");
+        assert_eq!(id.udid(), Some("ff4a70651f679ac3bee2ed72403ec2c7935eeed7"));
+        assert_eq!(id.get("wifi-mac"), Some("02:37:2c:ae:68:8a"));
     }
 
     fn sha(d: &[u8]) -> String {

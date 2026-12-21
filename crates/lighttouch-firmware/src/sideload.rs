@@ -231,15 +231,13 @@ fn job_dictionary(bytes: &[u8]) -> Result<Dictionary> {
         .ok_or_else(|| crate::unsupported!("unsupported native launchd service cache"))
 }
 
-/// `LaunchdCache.updatingStandalone`: update only named jobs in the native v4 metadata of a fat
+/// `LaunchdCache.updatingStandalone`: update only named jobs in the native v4 metadata of a thin or fat
 /// `xpcd_cache.dylib`; slice sizes, offsets, unrelated jobs and other architectures stay unchanged.
-pub fn updating_standalone(
-    original: &[u8],
-    jobs: &BTreeMap<String, Vec<u8>>,
-    removing: &[String],
-) -> Result<Vec<u8>> {
-    let images = codesign::images(original).ok_or_else(|| crate::unsupported!("unsupported standalone launchd service cache"))?;
-    if images.len() < 2 || original.len() < 8 || be32(original, 0) != 0xcafe_babe {
+pub fn updating_standalone(original: &[u8], jobs: &BTreeMap<String, Vec<u8>>, removing: &[String]) -> Result<Vec<u8>> {
+    let images = codesign::images(original)
+        .ok_or_else(|| crate::unsupported!("unsupported standalone launchd service cache"))?;
+    let fat = original.len() >= 8 && be32(original, 0) == 0xcafe_babe;
+    if images.is_empty() || (fat && images.len() < 2) {
         return Err(crate::unsupported!("unsupported standalone launchd service cache"));
     }
     let mut result = original.to_vec();
@@ -313,10 +311,20 @@ fn refresh_launchd_cache(ed: &mut Editor, helpers: &Path, jobs: &[&str]) -> Resu
         let updated = updating_standalone(&bytes, &replacements, &removals)?;
         ed.write(XPCD_CACHE, updated, Some(0o755))?;
     } else {
-        // 13A344's metadata lives inside the dyld shared cache; N42 is 14G61, so an absent
-        // standalone image is not silently replaced with a different-build template.
-        let _ = helpers;
-        return Err(crate::unsupported!("N42 sideload: no standalone xpcd cache on this image"));
+        let build = plistedit::read(ed, SYSTEM_VERSION)?
+            .and_then(|d| d.get("ProductBuildVersion").and_then(Value::as_string).map(str::to_string))
+            .unwrap_or_default();
+        if build != "11D257" {
+            return Err(crate::unsupported!("N42 sideload: no standalone xpcd cache on this image"));
+        }
+        let fw = crate::fitcheck::Firmware::new(ed.snapshot()?, "armv7s", None);
+        let metadata = crate::a6_ios6::metadata(&fw)?;
+        let template = std::fs::read(helpers.join("launchd-cache-template"))?;
+        let standalone = crate::a6_ios6::cache_override(&template, &metadata)?;
+        let updated = updating_standalone(&standalone, &replacements, &removals)?;
+        ed.mkdirs("System/Library/Caches/com.apple.xpcd")?;
+        ed.write(XPCD_CACHE, updated, Some(0o755))?;
+        crate::system_edits::set_override_switch(ed, XPCD_CACHE)?;
     }
     Ok(())
 }
@@ -417,6 +425,10 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
             crate::system_edits::BT_JOB,
         ],
     )?;
+    if v.exists(crate::system_edits::DYLD_OVERRIDE) {
+        root.push(crate::system_edits::DYLD_OVERRIDE.to_string());
+        root.push("System/Library/Caches/com.apple.xpcd".to_string());
+    }
     v.commit()?;
     let vol = crate::hfs::Volume::open(system, true)?;
     let refs: Vec<&str> = root.iter().map(String::as_str).collect();
@@ -454,6 +466,23 @@ mod tests {
             let outside: Vec<&usize> = changed.iter().filter(|&&i| i >= 16384 && i < sig).collect();
             assert!(outside.is_empty(), "{name} {sig} {:?}", &outside[..outside.len().min(8)]);
         }
+    }
+
+    #[test]
+    fn missing_cache_is_not_replaced_for_other_builds() {
+        let path = std::env::temp_dir().join(format!("n42-cache-{}.hfs", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        Editor::format(&path, 16 << 20, "N42", false, 1_700_000_000).unwrap();
+        let mut ed = Editor::open(&path).unwrap();
+        ed.mkdirs("System/Library/CoreServices").unwrap();
+        let version = plistedit::dictionary([
+            ("ProductVersion", "10.3.4".into()),
+            ("ProductBuildVersion", "14G61".into()),
+        ]);
+        ed.write(SYSTEM_VERSION, plistedit::serialize(&Value::Dictionary(version), plistedit::Format::Xml).unwrap(), None).unwrap();
+        let error = refresh_launchd_cache(&mut ed, Path::new(""), &[]).unwrap_err();
+        assert!(error.to_string().contains("no standalone xpcd cache"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

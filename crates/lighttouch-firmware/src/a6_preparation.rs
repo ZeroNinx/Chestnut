@@ -73,9 +73,11 @@ pub fn volumes(i: &Inputs<'_>, fit: &fitcheck::Log, log: &dyn Fn(&str)) -> Resul
     let options = system_edits::Options {
         ca_ogl: true,
         web_proxy: false,
-        appsync: false,
+        appsync: i.appsync,
         guest_tools: false,
         seal: false,
+        jailbreak: i.jailbreak.is_some(),
+        cydia: i.jailbreak.map(Path::to_path_buf),
         skip_setup: true,
         native_gestalt_activation: true,
         location_services_enabled: true,

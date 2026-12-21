@@ -500,6 +500,9 @@ pub fn finished_setup_for(
                 local.insert("ShouldRunDiagnosticsMiniBuddy".into(), false.into());
                 local.insert("ShouldRunPaymentMiniBuddy".into(), false.into());
             }
+            if a6 && major == 7 {
+                buddy.insert("AssistantPresented".into(), t());
+            }
             buddy_local = local;
             off = plistedit::dictionary([(
                 if (8..=10).contains(&major) {
@@ -787,6 +790,15 @@ pub(crate) mod tests {
     }
 
     /// finishedSetupSeedsWhatSetupWrites: the keys Setup itself left on walked devices, merged with what is there.
+    #[test]
+    fn a6_ios7_marks_siri_presented() {
+        for version in ["7.0", "7.1.2"] {
+            let files = finished_setup_for(7, "en", "en_US", Some(version), true, true, 1_700_000_000);
+            let buddy = files.iter().find(|(path, _)| path == PURPLE_BUDDY).map(|(_, d)| d).unwrap();
+            assert_eq!(buddy.get("AssistantPresented").and_then(Value::as_boolean), Some(true), "{version}");
+        }
+    }
+
     #[test]
     fn finished_setup_seeds_what_setup_writes() {
         for major in [4u32, 5, 6, 7] {

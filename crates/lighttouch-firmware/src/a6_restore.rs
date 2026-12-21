@@ -411,10 +411,10 @@ pub fn write_bundle(
             let mut bytes = Vec::new();
             job.to_writer_binary(&mut bytes).map_err(|e| invalid(&format!("restore job: {e}")))?;
             w.write(JOB, bytes, Some(0o644))?;
-        } else if profile != crate::a6_profile::Profile::Ios6 {
+        } else if profile == crate::a6_profile::Profile::Ios10 {
             return Err(invalid("expected the native restored_external launchd job"));
         }
-        // 10B350's stock rc.boot already invokes restored_external; preserve that entry and start timing.
+        // 10B350 and 11D257's stock rc.boot already invokes restored_external; preserve that entry and start timing.
     }
     for paths in owners.values_mut() {
         paths.retain(|p| p != "usr/local/bin/restored_external");
@@ -444,10 +444,10 @@ pub fn write_bundle(
     }
 
     let original_kernel = std::fs::read(dec.join("kernelcache.mach"))?;
-    let assets = if profile == crate::a6_profile::Profile::Ios6 {
-        a6_assets::Prepared { kernel: original_kernel, assets: Vec::new() }
-    } else {
+    let assets = if profile == crate::a6_profile::Profile::Ios10 {
         a6_assets::prepare(&original_kernel, i.guest_assets_system, Some(&rd))?
+    } else {
+        a6_assets::Prepared { kernel: original_kernel, assets: Vec::new() }
     };
     let mut restore_kernel = assets.kernel.clone();
     if i.factory_format {

@@ -135,7 +135,7 @@ providers.gradleProperty("guestToolsDir").orNull?.let { input ->
     val missingGuestTools = guestToolFiles.filterNot { packs.resolve(it).exists() }
     require(missingGuestTools.isEmpty()) { "guestToolsDir $packs lacks ${missingGuestTools.joinToString()} (scripts/build.sh firmware-tools exports the whole set)" }
     val guestToolAssets = layout.buildDirectory.dir("generated/guestToolAssets")
-    val stage = tasks.register<Copy>("prepareGuestTools") {
+    val stage = tasks.register<Sync>("prepareGuestTools") {
         from(packs)
         into(guestToolAssets.map { it.dir("guest-tools") })
     }

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Summarize complete LT_GLES_PRESENT_PROF blocks, preserving slowest calls.
 
-Wall times include clocks and descheduling. Acquire includes GPU completion and
-mapping; mapped copy includes row swizzling. No per-draw/full accounting needed.
+Wall times include clocks and descheduling. Acquire covers mapping or async
+submission. Client reads include GPU completion in readback. Async worker
+lock, copy and unlock times fall outside the submission interval.
 """
 import argparse
 import json

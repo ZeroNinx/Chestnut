@@ -44,12 +44,11 @@ touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.1, 1.1.3, 1.1.4
   host plays its codec's PCM at full scale whatever iOS's volume. The iPod touch 1G's (engine `wm8758_headphone_gain`,
   the detect pin) shows how.
 - [ ] iPhone 3GS microphone records silence (the setting attaches the mic only to the A4 devices).
-- [ ] iPhone 5 (n42ap) intermittent CDMA abort. On Android, iOS 6.1.4 (10B350) and 7.1.2 (11D257) both
-  logged `Blocked re-entrant IO` on `s5l8930.cdma` at `0xD000` (channel 13 CTRL) alongside a guest panic.
-  On 11D257 the faulting read occurred during SpringBoard startup. A separate 10B350 panic after changing
-  the ringtone and volume involved `0x1C014` (channel 28 DESC). Linux also logged the `0xD000` warning.
-  No reliable reproducer yet. The guard covers the whole device. Capture the outer and blocked accesses,
-  including their vCPUs and host threads, to distinguish recursion from overlapping accesses.
+- [ ] Verify the iPhone 5 CDMA fix on Android. On Linux with iOS 6.1.4, a channel 13 CTRL read
+  (`0xD000`) on one vCPU overlapped a NAND page operation on another. Keeping the BQL during CDMA
+  page I/O prevented the abort under injected I/O delays. Check the earlier Android reports on
+  iOS 6.1.4 and 7.1.2, including SpringBoard startup. The separate channel 28 DESC fault (`0x1C014`)
+  after changing the ringtone and volume on iOS 6.1.4 remains unexplained.
 - [ ] iPhone 5 (iOS 10) launch watchdog. The proposal on dev/issues-66-67 (guest package 61) turns the app watchdogs
   off where SpringBoard (3.1.3–5.1.1 seen) or backboardd (6.1.6, 7.1.2) names the key (it_prefs' SBNoWatchdogs /
   BKNoWatchdogs; issues 66 and 67). iOS 10 moved them into FrontBoard, which reads a scale instead:

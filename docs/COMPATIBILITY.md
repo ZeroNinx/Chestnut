@@ -31,6 +31,13 @@ Tools view's lockdown parts (Info, Apps, Files, the system log) have nothing to 
 agent runs on iPhone OS 1 too, so Stop halts iOS through it as on the other boards (1.0.2, 1.1.4, 1.1.5: clean on two
 boots each); Open still can't work there (no SpringBoard launch call to use), and there is no media import.
 
+## iPhone 5
+
+The iPhone 5 (`iPhone5,2`) retains the **Experimental** label for all three versions. iOS 6.1.4
+(`10B350`) and iOS 7.1.2 (`11D257`) passed hands-on checks on Android and Linux, including launching
+games and playing with accelerated graphics. Both have been stable in recent use. iOS 10.3.4
+(`14G61`) runs much more slowly.
+
 ## Running
 
 The runner predates the Rust desktop app: it still drives the removed Linux frontend and adds devices by importing

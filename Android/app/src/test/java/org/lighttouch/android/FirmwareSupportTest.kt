@@ -19,4 +19,13 @@ class FirmwareSupportTest {
         assertEquals(Support.UNTESTED, firmware("m68ap-1C25", status = "untested").support)
         assertFalse(Support.EXPERIMENTAL.tested)
     }
+
+    @Test fun iPhone5DescriptionCoversEveryVersionRegardlessOfListOrder() {
+        val versions = mapOf("10B350" to "6.1.4", "11D257" to "7.1.2", "14G61" to "10.3.4")
+        for (build in versions.keys) {
+            val entry = firmware("n42ap-$build")
+            assertEquals(Support.EXPERIMENTAL, entry.support)
+            assertTrue(versions.values.all { it in entry.supportDetail })
+        }
+    }
 }

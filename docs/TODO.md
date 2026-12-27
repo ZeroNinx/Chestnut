@@ -46,8 +46,9 @@ touch 1G (1.1–1.1.5) and the original iPhone (1.0–1.0.2, 1.1.1, 1.1.3, 1.1.4
 - [ ] iPhone 3GS microphone records silence (the setting attaches the mic only to the A4 devices).
 - [ ] Verify the iPhone 5 CDMA fix on Android. On Linux with iOS 6.1.4, a channel 13 CTRL read
   (`0xD000`) on one vCPU overlapped a NAND page operation on another. Keeping the BQL during CDMA
-  page I/O prevented the abort under injected I/O delays. Check the earlier Android reports on
-  iOS 6.1.4 and 7.1.2, including SpringBoard startup. The separate channel 28 DESC fault (`0x1C014`)
+  page I/O prevented the abort under injected I/O delays. No recurrence was reported over two days
+  of Android use. Watch for the earlier iOS 7.1.2 SpringBoard startup failure and capture both
+  accesses if it recurs. The separate channel 28 DESC fault (`0x1C014`)
   after changing the ringtone and volume on iOS 6.1.4 remains unexplained.
 - [ ] iPhone 5 (iOS 10) launch watchdog. The proposal on dev/issues-66-67 (guest package 61) turns the app watchdogs
   off where SpringBoard (3.1.3–5.1.1 seen) or backboardd (6.1.6, 7.1.2) names the key (it_prefs' SBNoWatchdogs /

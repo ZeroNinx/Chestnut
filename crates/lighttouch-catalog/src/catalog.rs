@@ -165,12 +165,9 @@ impl Firmware {
     /// whose experimental status means something more specific.
     pub fn support_detail(&self) -> &'static str {
         match self.support() {
-            Support::Experimental if self.id == "n42ap-10B350" => {
-                "Starts with software rendering. Graphics acceleration, apps and audio haven't been checked yet."
-            }
-            // The iPhone 5 runs everything it was tried with, at a fraction of the other boards' speed.
+            // The version picker shows one description for the whole support group.
             Support::Experimental if self.board == "n42ap" => {
-                "Works on Chestnut, but runs much slower than the other devices for now."
+                "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 10.3.4 runs much more slowly."
             }
             // The iPod touch 1G and original iPhone start, but only their basics have been tried.
             Support::Experimental if self.board == "n45ap" || self.board == "m68ap" => {
@@ -449,11 +446,12 @@ mod tests {
         assert_eq!(at("iPhone1,1"), at("iPod4,1") + 1);
         assert_eq!(at("iPhone2,1"), at("iPhone1,1") + 1);
         assert_eq!(at("iPhone5,2"), at("iPhone3,1") + 1);
-        assert_eq!(catalog.find("n42ap-14G61").unwrap().support(), Support::Experimental);
-        let ios6 = catalog.find("n42ap-10B350").unwrap();
-        assert_eq!(ios6.support(), Support::Experimental);
-        assert_eq!(ios6.device_name(), "iPhone 5");
-        assert!(ios6.support_detail().contains("software rendering"));
+        for id in ["n42ap-10B350", "n42ap-11D257", "n42ap-14G61"] {
+            let firmware = catalog.find(id).unwrap();
+            assert_eq!(firmware.support(), Support::Experimental);
+            assert_eq!(firmware.device_name(), "iPhone 5");
+            assert!(firmware.support_detail().contains(firmware.version.as_str()));
+        }
     }
 
     #[test]

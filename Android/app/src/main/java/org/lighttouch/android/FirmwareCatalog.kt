@@ -31,10 +31,9 @@ internal data class CatalogFirmware(
     }
     /** The prepare screen's line under the support label; the desktop's Firmware::support_detail says the same. */
     val supportDetail get() = when {
-        support == Support.EXPERIMENTAL && id == "n42ap-10B350" ->
-            "Starts with software rendering. Graphics acceleration, apps and audio haven't been checked yet."
-        // The iPhone 5 runs everything it was tried with, at a fraction of the other boards' speed.
-        support == Support.EXPERIMENTAL && board == "n42ap" -> "Works on Chestnut, but runs much slower than the other devices for now."
+        // The version picker shows one description for the whole support group.
+        support == Support.EXPERIMENTAL && board == "n42ap" ->
+            "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 10.3.4 runs much more slowly."
         // The iPod touch 1G and original iPhone start, but only their basics have been tried.
         support == Support.EXPERIMENTAL && (board == "n45ap" || board == "m68ap") ->
             "Starts on Chestnut, but fewer of its features have been checked than on the other devices."

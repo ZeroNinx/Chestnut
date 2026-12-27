@@ -35,6 +35,8 @@ Both recorded on a Pixel 10. Click to watch on YouTube.
 | iPod touch 4G | 6.1.6 | **Tested**: on a Pixel 10, Infinity Blade and Infinity Blade II run at full speed and Epic Citadel at 60 fps. Most other games, such as Jetpack Joyride, Doodle Jump and Real Racing, run at or near 60 fps on recent phones. |
 | iPhone 3GS | 5.1.1 | **Tested**. Its microphone isn't supported yet (it records silence). |
 | iPhone 4 | 4.2.1, 4.3.5, 6.1.3 | **Tested** |
+| iPhone 5 | 6.1.4, 7.1.2 | **Experimental**. Both versions have been stable in recent use. Games with accelerated graphics have been tested on Android and Linux. |
+| iPhone 5 | 10.3.4 | **Experimental**. Runs much more slowly than iOS 6 and 7 on the same device. |
 | iPad | 5.1.1 | **Tested** |
 | iPod touch 1G | 1.1 to 1.1.5 | **Experimental**: starts to the Home screen; 1.1.2 can't be set up yet. It has no speaker, only a beeper; with **Headphones plugged in** (Settings), what iOS sends to its headphone jack plays too. |
 | original iPhone | 1.0 to 1.0.2, 1.1.3, 1.1.4 | **Experimental**: starts to the Home screen. 1.1.1 stops soon after it starts, and 1.1.2 can't be set up yet. |

@@ -15,6 +15,7 @@ import java.lang.reflect.Proxy
 class GuestDisplayAdmissionTest {
     private class Endpoint {
         val calls = mutableListOf<String>()
+        val touches = mutableListOf<Triple<Int, Float, Float>>()
         val heldButtons = mutableSetOf<Int>()
         var rejection = ""
         var generation = 1L
@@ -25,8 +26,10 @@ class GuestDisplayAdmissionTest {
                 "displayInputGeneration" -> if (args!![0] == 1L) generation else 0L
                 "touchDisplay" -> {
                     calls += "touch"
+                    val xy = args!![5] as FloatArray
+                    touches += Triple((args[4] as IntArray)[0], xy[0], xy[1])
                     when {
-                        args!![1] != generation -> DisplayInputAdmission.GENERATION_RETIRED
+                        args[1] != generation -> DisplayInputAdmission.GENERATION_RETIRED
                         paused -> DisplayInputAdmission.PAUSED
                         else -> rejection
                     }
@@ -95,6 +98,40 @@ class GuestDisplayAdmissionTest {
         val now = SystemClock.uptimeMillis()
         val event = MotionEvent.obtain(now, now, action, 160f, 240f, 0)
         try { assertTrue(display.dispatchTouchEvent(event)) } finally { event.recycle() }
+    }
+    @Test fun borderContactStartsOnlyAtEntryAndEndsOnReleaseOrCancellation() = onMain {
+        val endpoint = Endpoint()
+        val display = fakeOwnedDisplay(endpoint)
+        display.layout(0, 0, 320, 480)
+        fun border(action: Int, y: Float): Boolean {
+            val now = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(now, now, action, 80f, y, 0)
+            return try { display.onBorderTouch(event) } finally { event.recycle() }
+        }
+        assertFalse(border(MotionEvent.ACTION_DOWN, 42f))
+        border(MotionEvent.ACTION_DOWN, -60f)
+        border(MotionEvent.ACTION_UP, -10f)
+        border(MotionEvent.ACTION_DOWN, -60f)
+        border(MotionEvent.ACTION_CANCEL, -20f)
+        border(MotionEvent.ACTION_MOVE, 10f)
+        assertTrue(endpoint.calls.isEmpty())
+
+        border(MotionEvent.ACTION_DOWN, -30f)
+        border(MotionEvent.ACTION_MOVE, -15f)
+        border(MotionEvent.ACTION_MOVE, 24f)
+        border(MotionEvent.ACTION_UP, 60f)
+        assertEquals(listOf(Triple(0, 80f, 0f), Triple(1, 80f, 24f), Triple(2, 80f, 60f)), endpoint.touches)
+        assertTrue(display.inputObservations().getIntArray("androidContactIds")!!.isEmpty())
+
+        border(MotionEvent.ACTION_DOWN, 520f)
+        border(MotionEvent.ACTION_UP, 400f)
+        assertEquals(listOf(Triple(0, 80f, 480f), Triple(2, 80f, 400f)), endpoint.touches.takeLast(2))
+        border(MotionEvent.ACTION_DOWN, -5f)
+        border(MotionEvent.ACTION_MOVE, 10f)
+        border(MotionEvent.ACTION_CANCEL, 20f)
+        border(MotionEvent.ACTION_UP, 30f)
+        assertEquals("cancel", endpoint.calls.last())
+        assertTrue(display.inputObservations().getBoolean("awaitingNewDown"))
     }
     private fun onMain(action: () -> Unit) {
         var failure: Throwable? = null

@@ -6,13 +6,33 @@ import android.os.Bundle
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 
-/** Pointer IDs survive crossing and index changes. Pixel mapping belongs to native domain. */
 private const val TAG = "LightTouchInput"
 
+/** Intersect the last outside sample and the first inside sample, including diagonal corner entries. */
+internal fun Rect.entryPoint(outside: Offset, inside: Offset): Offset {
+    val delta = outside - inside
+    val tx = when {
+        outside.x < left -> (left - inside.x) / delta.x
+        outside.x > right -> (right - inside.x) / delta.x
+        else -> 1f
+    }
+    val ty = when {
+        outside.y < top -> (top - inside.y) / delta.y
+        outside.y > bottom -> (bottom - inside.y) / delta.y
+        else -> 1f
+    }
+    return inside + delta * minOf(tx, ty)
+}
+
+/** Pointer IDs survive crossing and index changes. Pixel mapping belongs to native domain. */
 class GuestDisplay(context: Context, private val onError: (String) -> Unit = {}, private val isActiveOwner: () -> Boolean = { true }, private val ownerTicket: () -> Long = { 1L }, private val engine: () -> IEngine?) : SurfaceView(context), SurfaceHolder.Callback {
     // A newly created view cannot continue contacts owned by the previous Surface.
     private var rejectedGesture = true
+    private var borderPoint: Offset? = null
+    private val screenOrigin = IntArray(2)
     private val lease = WorkerDisplayLease()
     private var leasedWorker: IEngine? = null
     private var surfaceWidth = 0
@@ -47,7 +67,7 @@ class GuestDisplay(context: Context, private val onError: (String) -> Unit = {},
         if (token == 0L || current.asBinder() !== worker.asBinder()) return null
         return worker to token
     }
-    private fun dropLocalGesture() { rejectedGesture = true; contactIds.clear(); inputGeneration = 0L }
+    private fun dropLocalGesture() { rejectedGesture = true; borderPoint = null; contactIds.clear(); inputGeneration = 0L }
     private fun cancelGesture(releaseWorkerInput: Boolean = true) {
         dropLocalGesture()
         if (releaseWorkerInput) ownedWorker()?.let { (worker, token) ->
@@ -107,6 +127,45 @@ class GuestDisplay(context: Context, private val onError: (String) -> Unit = {},
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) cancelGesture() else attachActiveSurface()
     }
+    /** A border down belongs to the background until the finger crosses the displayed glass. */
+    internal fun onBorderTouch(event: MotionEvent): Boolean {
+        getLocationOnScreen(screenOrigin)
+        val point = Offset(event.rawX - screenOrigin[0], event.rawY - screenOrigin[1])
+        val bounds = Rect(0f, 0f, width.toFloat(), height.toFloat())
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (!rejectedGesture || point in bounds || bounds.isEmpty || !isActiveOwner()) return false
+            borderPoint = point
+            return true
+        }
+        // A replacement view or a cancelled gesture must not accept the old stream.
+        val previous = borderPoint ?: return false
+        val entering = rejectedGesture
+        if (entering) {
+            if (event.pointerCount != 1 || (event.actionMasked != MotionEvent.ACTION_MOVE && event.actionMasked != MotionEvent.ACTION_UP)) {
+                borderPoint = null
+                return true
+            }
+            if (point !in bounds) {
+                borderPoint = if (event.actionMasked == MotionEvent.ACTION_MOVE) point else null
+                return true
+            }
+        }
+
+        // Keep pointer IDs, source time and subsequent multi-touch on the normal admission path.
+        val local = MotionEvent.obtainNoHistory(event)
+        try {
+            if (entering) {
+                val edge = bounds.entryPoint(previous, point)
+                local.action = MotionEvent.ACTION_DOWN
+                local.setLocation(edge.x, edge.y)
+                onTouchEvent(local)
+                if (rejectedGesture) return true
+                local.action = event.action
+            }
+            local.setLocation(point.x, point.y)
+            return onTouchEvent(local)
+        } finally { local.recycle() }
+    }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isActiveOwner() || ownedWorker() == null) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) android.util.Log.w(TAG, "touch dropped: owner=${isActiveOwner()} worker=${ownedWorker() != null}")
@@ -149,7 +208,7 @@ class GuestDisplay(context: Context, private val onError: (String) -> Unit = {},
                 }
             }
         }
-        if (event.actionMasked == MotionEvent.ACTION_UP) { rejectedGesture = true; performClick() }
+        if (event.actionMasked == MotionEvent.ACTION_UP) { borderPoint = null; rejectedGesture = true; performClick() }
         return true
     }
     override fun performClick(): Boolean { super.performClick(); return true }

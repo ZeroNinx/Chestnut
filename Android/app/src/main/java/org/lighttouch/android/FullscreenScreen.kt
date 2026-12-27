@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -41,11 +43,11 @@ import kotlinx.coroutines.delay
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-internal fun FullscreenScreen(host: GuestHost, guestSurface: @Composable (Modifier) -> Unit) = DarkTheme {
+internal fun FullscreenScreen(host: GuestHost, guestSurface: @Composable (Modifier) -> Unit,
+                              guestInFront: Boolean, display: () -> GuestDisplay?) = DarkTheme {
     BackHandler { host.navigate(Screen.HOME) }
     var confirmStop by remember { mutableStateOf(false) }
     val skin = DeviceSkin.forBoard(host.selected?.board)
-    val aspect = skin.screenWidth / skin.screenHeight
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).semantics { testTagsAsResourceId = true }) {
         // The guest is centred on the panel itself, with equal black borders above and below, so it
         // sits in the middle of the phone however it is held. The buttons dock in the lower border
@@ -58,6 +60,15 @@ internal fun FullscreenScreen(host: GuestHost, guestSurface: @Composable (Modifi
         val docked = fit.docked
         val screenWidth = with(LocalDensity.current) { fit.width.toDp() }
         val screenHeight = with(LocalDensity.current) { fit.height.toDp() }
+        if (guestInFront && !host.booting && !host.displayAsleep && host.restoring == null && host.saveStates.job == null) {
+            // Behind the surface and buttons: only a gesture starting on the bare border needs forwarding.
+            Box(Modifier.matchParentSize().pointerInteropFilter { display()?.onBorderTouch(it) ?: false })
+            // Leave the phone's top and bottom edges available to reveal the system bars.
+            val gestures = WindowInsets.systemGestures
+            val sides = Modifier.height(screenHeight)
+            Spacer(sides.align(Alignment.CenterStart).windowInsetsStartWidth(gestures).systemGestureExclusion())
+            Spacer(sides.align(Alignment.CenterEnd).windowInsetsEndWidth(gestures).systemGestureExclusion())
+        }
         if (docked) {
             GuestScreen(host, guestSurface, Modifier.requiredSize(screenWidth, screenHeight).align(Alignment.Center), overlayScale = 1f, inDeviceView = false)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height((maxHeight - screenHeight) / 2), contentAlignment = Alignment.Center) {

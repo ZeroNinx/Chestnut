@@ -514,7 +514,9 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                 LaunchedEffect(notice) { if (notice.isNotEmpty()) { snackbar.showSnackbar(notice); notice = "" } }
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     // The guest layout stays composed under full-page overlays so its Surface and lease survive them.
-                    if (base == Screen.FULLSCREEN) FullscreenScreen(this@MainActivity, guestSurface) else HomeScreen(this@MainActivity, guestSurface)
+                    if (base == Screen.FULLSCREEN) {
+                        FullscreenScreen(this@MainActivity, guestSurface, guestInFront) { displayView }
+                    } else HomeScreen(this@MainActivity, guestSurface)
                     when (overlay) {
                         Screen.LOADING -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)

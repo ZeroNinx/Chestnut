@@ -5,7 +5,6 @@ import android.hardware.*
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import org.json.JSONObject
 import android.os.*
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
@@ -71,6 +70,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         private set(value) { if (value.isNotEmpty() && value != errorState) AppLog.w("Shown error: $value"); errorState = value }
     private val workerEvidenceDelivery = SessionDeliveryGate()
     private var workerPid by mutableIntStateOf(0)
+    private var workerStartMs = 0L
     override var sessionOwned by mutableStateOf(false)
         private set
     /** A start the worker must make: the record, a cold recovery, or a save state to start from (SaveStates.kt). */
@@ -359,6 +359,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                             if (reportedError != dismissedError) dismissedError = ""
                             if (reportedError.isNotEmpty() || status == "running") error = if (reportedError == dismissedError) "" else reportedError
                             workerPid = b.getInt("pid")
+                            workerStartMs = b.getLong("workerStartMs")
                             profileRecording = b.getBoolean("profileRecording"); profileAutomatic = b.getBoolean("profileAutomatic")
                             profileNotice = b.getString("profileNotice") ?: ""
                             sessionOwned = b.getBoolean("sessionStarted")
@@ -387,7 +388,7 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
                             enginePollGeneration++
                         }
                         followRestore()
-                        engineFailure?.let { workerExited(); if (!engineExpectedExit) error = "Guest worker unavailable: $it. Writable state retained; Start creates a fresh worker." }
+                        engineFailure?.let { workerExited(it) }
                     }
                     // After the catalog too: it names the device.
                     if (addRetainedWhenReady && engine != null && prep.catalog.isNotEmpty() && !preparedImportInFlight && prep.preparation?.getString("state") == "complete") {
@@ -1456,38 +1457,43 @@ class MainActivity : ComponentActivity(), SensorEventListener, GuestHost {
         // and leaves the vCPU's cores near minimum frequency.
         bound = bindService(Intent(this, EngineService::class.java), connection, BIND_AUTO_CREATE or BIND_IMPORTANT)
     }
-    private fun workerExited() {
+    private fun workerExited(failure: String? = null) {
         val evidenceGeneration = workerEvidenceDelivery.retire(engine != null || workerPid != 0) ?: return
-        val unexpected = !engineExpectedExit && (guestStartRequested || sessionOwned || status in listOf("running", "starting", "paused"))
+        val expected = engineExpectedExit
+        val wasRunning = guestStartRequested || sessionOwned || status in listOf("running", "starting", "paused")
         val exitedPid = workerPid
+        val exitedStartMs = workerStartMs
         profileRecording = false; profileBusy = false
         engine = null; workerPid = 0; sessionOwned = false; displayAsleep = false; stopSensors(); displayView?.keepScreenOn = false
+        workerStartMs = 0L; guestStartRequested = false; engineExpectedExit = false
         startAwaited = false
-        status = if (unexpected) "failed" else "stopped"
+        status = "stopped"
         rereadRecovery()
         detail = ""
-        if (unexpected) error = "The emulator stopped unexpectedly. The device's data is kept; press Start to run it again."
         Thread({
+            // Another Activity may have requested Stop. Check the worker's own receipt before reporting a crash.
+            val terminal = WorkerExitEvidence.terminalMessage(filesDir, exitedPid, exitedStartMs)
+            val retained = if (terminal == null) try {
+                File(filesDir, "worker-stop-error-$exitedPid.txt").takeIf { it.exists() }?.readText()?.takeIf { it.isNotEmpty() }
+            } catch (_: java.io.IOException) { null } else null
+            val unexpected = !expected && wasRunning && terminal != ""
+            handler.post { workerEvidenceDelivery.deliver(evidenceGeneration) {
+                if (unexpected) status = "failed"
+                when {
+                    terminal != null -> error = terminal
+                    retained != null -> error = retained
+                    !expected && failure != null -> error = "Guest worker unavailable: $failure. Writable state retained; Start creates a fresh worker."
+                    unexpected -> error = "The emulator stopped unexpectedly. The device's data is kept; press Start to run it again."
+                }
+            } }
             WorkerExitEvidence.capture(applicationContext, exitedPid)
             // Say why, in the banner itself: a native crash leaves no other trace the screen can show.
-            val diagnosis = if (unexpected) WorkerExitDiagnosis.summarize(applicationContext, filesDir) else ""
+            val diagnosis = if (unexpected && terminal == null && retained == null) WorkerExitDiagnosis.summarize(applicationContext, filesDir) else ""
             if (diagnosis.isNotEmpty()) handler.post {
                 workerEvidenceDelivery.deliver(evidenceGeneration) {
                     error = "The emulator stopped unexpectedly: $diagnosis\nThe device's data is kept; press Start to run it again."
                 }
             }
-            val terminal = try {
-                val file = File(filesDir, "worker-shutdown-$exitedPid.json")
-                file.takeIf { it.exists() }?.readText()?.let { JSONObject(it) }?.takeIf { it.optInt("workerPid") == exitedPid }
-            } catch (_: Exception) { null }
-            val retained = try { File(filesDir, "worker-stop-error-$exitedPid.txt").takeIf { it.exists() }?.readText() } catch (_: java.io.IOException) { null }
-            if (terminal != null) {
-                val reported = terminal.optString("error")
-                if (reported.isNotEmpty()) handler.post { workerEvidenceDelivery.deliver(evidenceGeneration) { error = reported } }
-                else if (!unexpected && terminal.optString("reason") == "native-terminal" && terminal.optString("nativeTerminalState") == "stopped") {
-                    handler.post { workerEvidenceDelivery.deliver(evidenceGeneration) { error = "" } } // Own current terminal report wins over an earlier error.
-                }
-            } else retained?.takeIf { it.isNotEmpty() }?.let { handler.post { workerEvidenceDelivery.deliver(evidenceGeneration) { error = it } } }
         }, "worker-retained-error").start()
     }
     private fun startGuest(coldRecovery: Boolean = false, retainedRequest: GuestStartRequest? = null) {

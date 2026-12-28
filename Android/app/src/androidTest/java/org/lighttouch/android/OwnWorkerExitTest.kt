@@ -12,6 +12,31 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class OwnWorkerExitTest {
+    @Test fun onlyCleanTerminalReceiptFromThisWorkerConfirmsStop() {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val dir = java.nio.file.Files.createTempDirectory(cache.toPath(), "worker-exit").toFile()
+        try {
+            val file = File(dir, "worker-shutdown-42.json")
+            val receipt = JSONObject().put("workerPid", 42).put("workerStartMs", 100L)
+                .put("reason", "native-terminal").put("nativeTerminalState", "stopped")
+                .put("cleanShutdownConfirmed", true).put("error", "")
+            fun read() = WorkerExitEvidence.terminalMessage(dir, 42, 100L)
+            assertNull(read())
+            file.writeText(receipt.toString())
+            assertEquals("", read())
+            assertNull(WorkerExitEvidence.terminalMessage(dir, 42, 101L))
+            for ((key, value) in mapOf("workerPid" to 43, "reason" to "deadline-unconfirmed",
+                "nativeTerminalState" to "failed", "cleanShutdownConfirmed" to false)) {
+                file.writeText(JSONObject(receipt.toString()).put(key, value).toString())
+                assertNull(key, read())
+            }
+            file.writeText(receipt.put("error", "runtime not active").toString())
+            assertEquals("runtime not active", read())
+            file.writeText("{")
+            assertNull(read())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun retainBoundedExitEvidenceForExplicitOwnEnginePid() {
         val pidArgument = InstrumentationRegistry.getArguments().getString("workerPid")
         assumeTrue("Explicit workerPid and API30+ required", pidArgument != null && Build.VERSION.SDK_INT >= 30)

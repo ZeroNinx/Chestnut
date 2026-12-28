@@ -361,6 +361,7 @@ class EngineService : Service() {
                 shutdown.engineExit?.let { putInt("nativeEngineExit", it) }
                 putString("error", error.ifEmpty { audioError })
                 putInt("pid", Process.myPid())
+                putLong("workerStartMs", Process.getStartElapsedRealtime())
                 putInt("uid", Process.myUid())
                 putString("usbMuxSocket", usb.muxSocket ?: "")
                 putString("appServicesError", usbError)
@@ -643,6 +644,7 @@ class EngineService : Service() {
             .put("error", shutdownMessage(receipt)).put("nativeTerminalState", receipt.terminalState ?: JSONObject.NULL)
             .put("acceptedAtHostMs", receipt.acceptedAtMs).put("deadlineHostMs", receipt.deadlineMs).put("observedAtHostMs", receipt.observedAtMs)
             .put("workerPid", Process.myPid()).put("workerUid", Process.myUid())
+            .put("workerStartMs", Process.getStartElapsedRealtime())
             .put("nativePollSnapshotValid", native?.valid == true).put("guestShutdownConfirmed", native?.confirmed == true)
             .put("nativeStateDirty", native?.dirty ?: JSONObject.NULL).put("nativeStorageFailed", native?.storageFailed ?: JSONObject.NULL)
             .put("nativeEngineExit", native?.engineExit ?: JSONObject.NULL).put("cleanShutdownConfirmed", receipt.cleanConfirmed)

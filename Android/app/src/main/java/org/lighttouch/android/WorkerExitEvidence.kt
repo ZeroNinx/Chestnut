@@ -10,6 +10,18 @@ import java.io.File
 /** Own :engine exit history only; never reads another app or system log stream. */
 internal object WorkerExitEvidence {
     private const val TRACE_LIMIT = 1024 * 1024
+    /** An empty message confirms clean shutdown. A PID alone can refer to an older worker. */
+    fun terminalMessage(files: File, pid: Int, startMs: Long): String? {
+        if (pid <= 0 || startMs <= 0) return null
+        val receipt = try { JSONObject(File(files, "worker-shutdown-$pid.json").readText()) }
+            catch (_: Exception) { return null }
+        if (receipt.optInt("workerPid") != pid || receipt.optLong("workerStartMs") != startMs ||
+            receipt.optString("reason") != "native-terminal") return null
+        val message = receipt.opt("error") as? String ?: return null
+        return message.takeIf { it.isNotEmpty() || (receipt.optString("nativeTerminalState") == "stopped" &&
+            receipt.optBoolean("cleanShutdownConfirmed")) }
+    }
+
     fun capture(context: Context, workerPid: Int) {
         if (Build.VERSION.SDK_INT < 30) return
         val directory = File(context.filesDir, "worker-exits").apply { mkdirs() }

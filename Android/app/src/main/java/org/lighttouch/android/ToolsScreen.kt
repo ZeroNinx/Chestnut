@@ -202,7 +202,7 @@ internal class DeviceToolsModel(private val context: Context, private val socket
         facts = null
         background("tools-facts") {
             val result = runCatching {
-                val rows = apps.run(s, listOf("facts", "--board", board), 60).optJSONArray("rows") ?: JSONArray()
+                val rows = apps.run(s, listOf("facts", "--board", board), 120).optJSONArray("rows") ?: JSONArray()
                 (0 until rows.length()).map { rows.getJSONArray(it).let { r -> r.getString(0) to r.getString(1) } }
             }
             main.post { facts = result }

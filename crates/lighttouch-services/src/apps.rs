@@ -114,10 +114,11 @@ impl Guest {
     }
 
     /// Lockdown's whole default domain (`GetValue` with no key): the identity iOS reports (serial, UDID, ECID, MACs,
-    /// IMEI) among the rest, as an XML property list.
+    /// IMEI) among the rest, as an XML property list. A whole-domain response can exceed the ordinary 20 s timeout.
     pub fn lockdown_values(&mut self) -> Result<Vec<u8>> {
+        let mut lockdown = Lockdown::session(&self.mux, &self.device, Duration::from_secs(90))?;
         let mut out = Vec::new();
-        self.lockdown.value(None, None)?.to_writer_xml(&mut out).map_err(|e| Error(e.to_string()))?;
+        lockdown.value(None, None)?.to_writer_xml(&mut out).map_err(|e| Error(e.to_string()))?;
         Ok(out)
     }
 

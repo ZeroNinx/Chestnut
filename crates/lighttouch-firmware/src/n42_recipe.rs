@@ -54,11 +54,29 @@ const IOS7_LOCKDOWN_WIFI_MAC: &str = "00:00:00:00:00:00";
 /// The restore boot's limit: 14G61's takes ~200 s on a Ryzen 7 3700X under Linux (120 s of it the restore job's
 /// start delay); a phone is several times slower again, so the same two hours as the first boot.
 pub const RESTORE_TIMEOUT: f64 = 7200.0;
+// The restore writer sleeps forever on failure, and a panicked guest may never halt.
+const RESTORE_FAILURES: [&str; 3] = ["panic(cpu ", "A6RESTORE FAIL", "it_keybag: FAILED"];
 /// The first boot's limit: 14G61's migration lit SpringBoard after 380-430 s at a host load of 5 on a Mac, 800 s
 /// at 30; on a Ryzen 7 3700X under Linux its last stretch alone takes ~25 minutes, and a phone is slower again.
 pub const FIRST_BOOT_TIMEOUT: f64 = 7200.0;
 /// How long after SpringBoard starts the first boot asks the guest to shut down (Swift's powerdown delay).
 pub const FIRST_BOOT_POWERDOWN_DELAY: Duration = Duration::from_secs(30);
+
+fn check_restore(r: &oneshot::OneShot, text: &str) -> Result<()> {
+    let failure = text.lines().find_map(|line| {
+        RESTORE_FAILURES.iter().find_map(|m| line.find(m).map(|i| line[i..].chars().take(160).collect::<String>()))
+    });
+    let why = if let Some(reason) = failure {
+        reason
+    } else if !r.exited {
+        format!("no halt after {} s", r.seconds as i64)
+    } else if !text.contains(a6_restore::RESTORE_DONE) || !text.contains(a6_restore::KEYBAG_DONE) {
+        format!("halted without the keybag (exit {})", r.exit_code)
+    } else {
+        return Ok(());
+    };
+    Err(Error::new(Code::OneshotFailed, format!("restore boot: {why}")))
+}
 
 pub struct N42Board {
     pub profile: Profile,
@@ -363,30 +381,22 @@ impl Board for N42Board {
         options.insert("restore-image".to_string(), staged.stream.to_string_lossy().into_owned());
         let serial = c.work.join("restore.log");
         let config = self.one_shot_config(&staged.kboot_restore, &c.nand, options, imei.as_deref(), &serial)?;
-        let (r, text) =
-            oneshot::run(&c.o.helper, &config.argv, &serial, None, None, RESTORE_TIMEOUT, &|l| c.log(l), None)?;
+        let (r, text) = oneshot::run(
+            &c.o.helper,
+            &config.argv,
+            &serial,
+            RESTORE_FAILURES,
+            None,
+            RESTORE_TIMEOUT,
+            &|l| c.log(l),
+            None,
+        )?;
         for line in
             text.lines().filter(|l| l.contains("A6RESTORE") || l.contains("A6NATIVE") || l.contains("it_keybag:"))
         {
             c.log(line);
         }
-        if !(r.exited && text.contains(a6_restore::RESTORE_DONE) && text.contains(a6_restore::KEYBAG_DONE)) {
-            let why = text
-                .lines()
-                .find_map(|line| {
-                    ["A6RESTORE FAIL", "it_keybag: FAILED", "panic("]
-                        .iter()
-                        .find_map(|m| line.find(m).map(|i| line[i..].chars().take(160).collect::<String>()))
-                })
-                .unwrap_or_else(|| {
-                    if r.exited {
-                        format!("halted without the keybag (exit {})", r.exit_code)
-                    } else {
-                        format!("no halt after {} s", r.seconds as i64)
-                    }
-                });
-            return Err(Error::new(Code::OneshotFailed, format!("restore boot: {why}")));
-        }
+        check_restore(&r, &text)?;
         for n in [a6_restore::STREAM, a6_restore::RESTORE_RAMDISK, a6_restore::KBOOT_RESTORE] {
             let _ = std::fs::remove_file(c.work.join(n));
         }
@@ -477,6 +487,38 @@ fn release_noon(date: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_requires_a_clean_halt_after_the_keybag() {
+        let halt = oneshot::OneShot { exited: true, exit_code: 0, marker: false, seconds: 3.0 };
+        let written = "mount_hfs: Could not create property\r\nA6RESTORE DONE records=36281\r\n";
+        let done = format!("{written}{}; halting\n", a6_restore::KEYBAG_DONE);
+        check_restore(&halt, &done).unwrap();
+        assert!(check_restore(&halt, written).is_err());
+        assert!(check_restore(&oneshot::OneShot { exited: false, ..halt }, &done).is_err());
+        for reason in ["A6RESTORE FAIL disk readback errno=5", "it_keybag: FAILED: no device"] {
+            let err = check_restore(&halt, &format!("{done}\r{reason}\r\n")).unwrap_err();
+            assert_eq!(err.code, Code::OneshotFailed);
+            assert_eq!(err.message, format!("restore boot: {reason}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_stops_a_helper_that_does_not_halt_after_panic() {
+        let serial = std::env::temp_dir().join(format!("n42-restore-{}.log", std::process::id()));
+        let helper = oneshot::Helper { program: "/bin/sh".into(), prefix: vec!["-c".into()], own: false };
+        for cpu in 0..2 {
+            let reason = format!("panic(cpu {cpu}): prefetch abort");
+            let args =
+                [r#"echo "$1" > "$0"; exec sleep 10"#.into(), serial.to_string_lossy().into_owned(), reason.clone()];
+            let (r, text) = oneshot::run(&helper, &args, &serial, RESTORE_FAILURES, None, 5.0, &|_| {}, None).unwrap();
+            std::fs::remove_file(&serial).unwrap();
+            assert!(r.marker && !r.exited);
+            assert_eq!(check_restore(&r, &text).unwrap_err().message, format!("restore boot: {reason}"));
+        }
+    }
+
     #[test]
     fn release_noon_14g61() {
         assert_eq!(release_noon("2019-07-22"), Some(1_563_796_800));

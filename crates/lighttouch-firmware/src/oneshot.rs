@@ -135,22 +135,23 @@ fn terminate(child: &mut Child) {
     }
 }
 
-/// One boot of `argv` (which routes -serial to `serial`), stopped at `stop` (text) or `stop_pattern` in the serial log
+/// One boot of `argv` (which routes -serial to `serial`), stopped at any `stop` text or `stop_pattern` in the serial log
 /// (its newlines removed: other kernel messages interleave with the line), or at `timeout` seconds. `during` runs on
 /// its own thread once the helper is started (the iPod keybag's gdbstub handoff); if it fails, the helper is stopped
 /// and its error returned.
 #[allow(clippy::too_many_arguments)]
-pub fn run(
+pub fn run<'a>(
     helper: &Helper,
     argv: &[String],
     serial: &Path,
-    stop: Option<&str>,
+    stop: impl IntoIterator<Item = &'a str>,
     stop_pattern: Option<&str>,
     timeout: f64,
     log: &dyn Fn(&str),
     during: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
 ) -> Result<(OneShot, String)> {
-    run_wait(helper, argv, serial, stop, stop_pattern, timeout, None, log, during)
+    let stops: Vec<_> = stop.into_iter().collect();
+    run_wait(helper, argv, serial, &stops, stop_pattern, timeout, None, log, during)
 }
 
 /// `run` that, `delay` after the stop marker, asks the guest to shut itself down (the engine's
@@ -169,7 +170,7 @@ pub fn run_powerdown(
     if !helper.own {
         return Err(crate::internal!("a powerdown one-shot needs firmwarekit's own oneshot helper"));
     }
-    run_wait(helper, argv, serial, Some(marker), None, timeout, Some(delay), log, None)
+    run_wait(helper, argv, serial, &[marker], None, timeout, Some(delay), log, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -177,7 +178,7 @@ fn run_wait(
     helper: &Helper,
     argv: &[String],
     serial: &Path,
-    stop: Option<&str>,
+    stops: &[&str],
     stop_pattern: Option<&str>,
     timeout: f64,
     powerdown: Option<Duration>,
@@ -219,9 +220,9 @@ fn run_wait(
             let _ = child.wait();
             return Err(e);
         }
-        if !marker && (stop.is_some() || stop_pattern.is_some()) {
+        if !marker && (!stops.is_empty() || stop_pattern.is_some()) {
             let text = read_latin1(serial);
-            if stop.is_some_and(|s| text.contains(s)) {
+            if stops.iter().any(|s| text.contains(s)) {
                 marker = true;
             }
             if let Some(p) = stop_pattern {

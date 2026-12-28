@@ -5,6 +5,7 @@ use crate::codesign;
 use crate::error::{Code, Error, Result};
 use crate::fitcheck::{self, Firmware};
 use crate::hfs::{Editor, Volume};
+use crate::shared_cache::DyldSharedCache;
 use crate::{files, keyboards::KeyboardCatalog, plistedit, sideload, system_edits};
 use plist::{Dictionary, Value};
 use std::collections::BTreeMap;
@@ -19,13 +20,17 @@ fn invalid(detail: &str) -> Error {
     crate::unsupported!("N42 iOS 6: {detail}")
 }
 
-pub(crate) fn metadata(fw: &Firmware) -> Result<Dictionary> {
-    let cache = fw.cache().ok_or_else(|| invalid("missing armv7s shared cache"))?;
-    let image =
-        cache.image(&format!("/{}", sideload::XPCD_CACHE)).ok_or_else(|| invalid("missing launchd cache image"))?;
+fn cache_invalid(detail: &str) -> Error {
+    crate::unsupported!("N42 launchd cache: {detail}")
+}
+
+fn metadata_span(cache: &DyldSharedCache) -> Result<(usize, usize)> {
+    let image = cache
+        .image(&format!("/{}", sideload::XPCD_CACHE))
+        .ok_or_else(|| cache_invalid("missing launchd cache image"))?;
     let word = |at: usize| -> Result<usize> {
         Ok(u32::from_le_bytes(
-            cache.data.get(at..at + 4).ok_or_else(|| invalid("truncated cache section"))?.try_into().unwrap(),
+            cache.data.get(at..at + 4).ok_or_else(|| cache_invalid("truncated cache section"))?.try_into().unwrap(),
         ) as usize)
     };
     for (command, offset) in cache.load_commands(image) {
@@ -39,20 +44,48 @@ pub(crate) fn metadata(fw: &Firmware) -> Result<Dictionary> {
             {
                 continue;
             }
-            let at =
-                cache.file_offset(word(section + 32)? as u64).ok_or_else(|| invalid("unmapped launchd metadata"))?;
+            let at = cache
+                .file_offset(word(section + 32)? as u64)
+                .ok_or_else(|| cache_invalid("unmapped launchd metadata"))?;
             let size = word(section + 36)?;
-            let bytes = cache.data.get(at..at + size).ok_or_else(|| invalid("truncated launchd metadata"))?;
-            let value =
-                Value::from_reader(Cursor::new(bytes)).map_err(|e| invalid(&format!("launchd metadata: {e}")))?;
-            let dict = value.into_dictionary().ok_or_else(|| invalid("launchd metadata is not a dictionary"))?;
-            if dict.get("VersionNumber").and_then(Value::as_unsigned_integer) != Some(4) {
-                return Err(invalid("expected launchd metadata v4"));
-            }
-            return Ok(dict);
+            return Ok((at, size));
         }
     }
-    Err(invalid("missing launchd metadata section"))
+    Err(cache_invalid("missing launchd metadata section"))
+}
+
+pub(crate) fn metadata(fw: &Firmware) -> Result<Dictionary> {
+    let cache = fw.cache().ok_or_else(|| cache_invalid("missing armv7s shared cache"))?;
+    metadata_from_cache(cache)
+}
+
+pub(crate) fn metadata_from_cache(cache: &DyldSharedCache) -> Result<Dictionary> {
+    let (at, size) = metadata_span(cache)?;
+    let bytes = cache.data.get(at..at + size).ok_or_else(|| cache_invalid("truncated launchd metadata"))?;
+    let value = Value::from_reader(Cursor::new(bytes)).map_err(|e| cache_invalid(&format!("launchd metadata: {e}")))?;
+    let dict = value.into_dictionary().ok_or_else(|| cache_invalid("launchd metadata is not a dictionary"))?;
+    if dict.get("VersionNumber").and_then(Value::as_unsigned_integer) != Some(4) {
+        return Err(cache_invalid("expected launchd metadata v4"));
+    }
+    Ok(dict)
+}
+
+/// Update the native N42 launchd metadata without replacing its shared-cache layout.
+pub(crate) fn update_metadata(
+    ed: &mut Editor,
+    mut cache: DyldSharedCache,
+    metadata: &Dictionary,
+    temporary: &std::path::Path,
+) -> Result<()> {
+    let mode = ed.stat(crate::shared_cache::ARMV7S_PATH)?.map(|record| record.perm & 0o7777);
+    let (at, size) = metadata_span(&cache)?;
+    let payload = sideload::padded_metadata(metadata, size)?;
+    cache.data[at..at + size].copy_from_slice(&payload);
+    cache.rehash_code_signature_in_place()?;
+    std::fs::write(temporary, &cache.data)?;
+    drop(cache);
+    ed.write_from(crate::shared_cache::ARMV7S_PATH, temporary, mode)?;
+    Ok(())
 }
 
 fn prepare_jobs(metadata: &mut Dictionary) -> Result<Vec<(String, Dictionary)>> {

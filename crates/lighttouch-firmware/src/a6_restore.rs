@@ -221,7 +221,7 @@ pub fn validate_restore_cache(plan: &[u8], original_library: &[u8], helper: &[u8
         .get("Overrides")
         .and_then(Value::as_dictionary)
         .ok_or_else(|| invalid("unqualified build or invalid plan"))?;
-    if !["12A365", "13A344", "14G61"].contains(&build)
+    if !["12A365", "12H143", "13A344", "14G61"].contains(&build)
         || overrides.is_empty()
         || overrides.len() > 32
         || overrides.values().any(|v| v.as_boolean().is_none())
@@ -230,6 +230,7 @@ pub fn validate_restore_cache(plan: &[u8], original_library: &[u8], helper: &[u8
     }
     let expected = match build {
         "12A365" => "fc7b1e5943df2119cd1f258c0f197e9795ff62ad3257f0d3d844f17c048cab77",
+        "12H143" => "9d8adcd21acef94d161a3734a819922dedf328704df36eebdfac0726feb88e43",
         "13A344" => "f8946c1cb5178fd031ffaee896355cb7f8cb150d01541312709abc0671a08074",
         _ => "869ca5ca3830a9d67076ff45e593a06362d9e988e3d805ece2cd479944c4f3f2",
     };
@@ -245,7 +246,7 @@ pub fn validate_restore_cache(plan: &[u8], original_library: &[u8], helper: &[u8
         return Err(invalid("expected source-built ARM native cache worker"));
     }
     if build != "12A365" && !allows_private_mapping(helper) {
-        return Err(invalid("iOS 9/10 worker needs get-task-allow=true; rebuild restore tools"));
+        return Err(invalid("post-12A365 worker needs get-task-allow=true; rebuild restore tools"));
     }
     if build == "14G61"
         && (memchr::memmem::find(helper, b"it_mobilegestalt_container_v1\0").is_none()
@@ -375,9 +376,14 @@ pub fn write_bundle(
     let mut owners: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     let mut ordered = paths;
     ordered.sort_by_key(|(p, _)| p.split('/').count());
-    for (p, r) in &ordered {
+    for (p, r) in &mut ordered {
         if p.is_empty() {
             continue;
+        }
+        // HFS+ stores the link chain in place of ownership and mode. The new disk
+        // has separate files, so copy the inode's permissions (e.g. halt and reboot).
+        if r.is_hard_link() {
+            *r = source.inode(r)?;
         }
         if r.kind == crate::hfs::volume::Kind::Folder {
             w.mkdir(p, Some(r.mode & 0o7777))?;
@@ -411,7 +417,7 @@ pub fn write_bundle(
             let mut bytes = Vec::new();
             job.to_writer_binary(&mut bytes).map_err(|e| invalid(&format!("restore job: {e}")))?;
             w.write(JOB, bytes, Some(0o644))?;
-        } else if profile == crate::a6_profile::Profile::Ios10 {
+        } else if matches!(profile, crate::a6_profile::Profile::Ios8 | crate::a6_profile::Profile::Ios10) {
             return Err(invalid("expected the native restored_external launchd job"));
         }
         // 10B350 and 11D257's stock rc.boot already invokes restored_external; preserve that entry and start timing.

@@ -7,6 +7,8 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use crate::macho::{c_bytes, hex, hex_bytes, latin1, le16, le32, le64, LC_SEGMENT, LC_SYMTAB};
 
+pub const ARMV7S_PATH: &str = "System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7s";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mapping {
     pub address: u64,
@@ -198,7 +200,18 @@ impl DyldSharedCache {
     /// (`SharedCacheSignature.rehashingCodeSignature`). Layout, special slots, scatter vectors and
     /// payload are retained; this neither creates a signature nor changes admission policy.
     pub fn rehash_code_signature(&self) -> Result<Vec<u8>> {
-        let data = &self.data;
+        let mut data = self.data.clone();
+        Self::rehash_code_signature_bytes(&mut data)?;
+        Ok(data)
+    }
+
+    /// Rebuild hashes in place for callers that already own the cache.
+    pub fn rehash_code_signature_in_place(&mut self) -> Result<()> {
+        Self::rehash_code_signature_bytes(&mut self.data)
+    }
+
+    fn rehash_code_signature_bytes(data: &mut [u8]) -> Result<()> {
+        let data = &mut *data;
         let invalid = |d: &str| crate::unsupported!("shared cache signature: {d}");
         let word = |at: usize, count: usize, big: bool| -> Result<u64> {
             if !(1..=8).contains(&count) || at > data.len().saturating_sub(count) {
@@ -339,7 +352,6 @@ impl DyldSharedCache {
         if directories.is_empty() {
             return Err(invalid("no supported CodeDirectory"));
         }
-        let mut result = data.clone();
         for cd in directories {
             for page in 0..cd.pages {
                 let lo = page * cd.page_size;
@@ -351,11 +363,11 @@ impl DyldSharedCache {
                 };
                 let at = cd.start + cd.hashes + page * cd.width;
                 if data[at..at + cd.width] != digest[..] {
-                    result[at..at + cd.width].copy_from_slice(&digest);
+                    data[at..at + cd.width].copy_from_slice(&digest);
                 }
             }
         }
-        Ok(result)
+        Ok(())
     }
 }
 

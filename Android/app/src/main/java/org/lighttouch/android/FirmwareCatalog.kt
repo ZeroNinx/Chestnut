@@ -33,7 +33,7 @@ internal data class CatalogFirmware(
     val supportDetail get() = when {
         // The version picker shows one description for the whole support group.
         support == Support.EXPERIMENTAL && board == "n42ap" ->
-            "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 10.3.4 runs much more slowly."
+            "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 8.4 and 10.3.4 have had less testing."
         // The iPod touch 1G and original iPhone start, but only their basics have been tried.
         support == Support.EXPERIMENTAL && (board == "n45ap" || board == "m68ap") ->
             "Starts on Chestnut, but fewer of its features have been checked than on the other devices."
@@ -47,6 +47,8 @@ internal data class CatalogFirmware(
         (version.substringBefore('.').toIntOrNull() ?: 0) < 2 -> "Needs iPhone OS 2.0 or later"
         // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
         board == "n72ap" -> "Not on iPod touch 2G yet: it wouldn't start up again after its first restart"
+        board == "n42ap" && build == "12H143" -> "Jailbreak isn't supported on iPhone 5 with iOS 8.4 yet"
+        board == "n42ap" && build == "14G61" -> "Jailbreak isn't supported on iPhone 5 with iOS 10.3.4"
         else -> null
     }
 }

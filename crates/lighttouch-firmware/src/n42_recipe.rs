@@ -50,7 +50,7 @@ pub const GUEST_TOOLS: &[&str] = &[
 ];
 pub const BASE_MACHINE_OPTIONS: [(&str, &str); 3] = [("ppn", "on"), ("camera", "on"), ("quiet-boot", "on")];
 pub const FIRST_BOOT_DONE: &str = "Process SpringBoard (";
-const IOS7_LOCKDOWN_WIFI_MAC: &str = "00:00:00:00:00:00";
+const LEGACY_LOCKDOWN_WIFI_MAC: &str = "00:00:00:00:00:00";
 /// The restore boot's limit: 14G61's takes ~200 s on a Ryzen 7 3700X under Linux (120 s of it the restore job's
 /// start delay); a phone is several times slower again, so the same two hours as the first boot.
 pub const RESTORE_TIMEOUT: f64 = 7200.0;
@@ -250,7 +250,8 @@ impl Board for N42Board {
     }
     fn needs_seal(&self) -> bool {
         // iOS 6 has no iOS 10 migration records to seal. The restore already verifies and unmounts native Data.
-        if self.profile == Profile::Ios6 {
+        if matches!(self.profile, Profile::Ios6 | Profile::Ios8) {
+            // 12H143's launchd does not print a serial completion marker; the first normal Start runs the migration.
             return false;
         }
         // LT_N42_FIRST_BOOT=off (diagnostic): no first boot here; the device's first Start runs the migration.
@@ -260,13 +261,22 @@ impl Board for N42Board {
         vec!["kboot.bin".to_string()]
     }
     fn check(&mut self, c: &mut Context) -> Result<()> {
+        // 14G61 lacks the Lockdown Services.plist required by the shared installer.
+        if self.profile == Profile::Ios10 && self.recipe.option("jailbreak") == Some(true) {
+            return Err(crate::unsupported!("Jailbreak isn't supported on iPhone 5 with iOS 10.3.4"));
+        }
+        if self.profile == Profile::Ios8 && self.recipe.option("jailbreak") == Some(true) {
+            return Err(crate::unsupported!("Jailbreak isn't supported on iPhone 5 with iOS 8.4 yet"));
+        }
         if self.profile == Profile::Ios6 && self.recipe.option("ca_ogl") != Some(true) {
             return Err(crate::unsupported!(
                 "iPhone 5 iOS 6 requires the shared GL CoreAnimation pipeline (ca_ogl=true)"
             ));
         }
-        if matches!(self.profile, Profile::Ios6 | Profile::Ios7) && !c.o.apps.is_empty() {
-            return Err(crate::unsupported!("iPhone 5 iOS 6 and iOS 7 preparation does not support preinstalled apps yet"));
+        if matches!(self.profile, Profile::Ios6 | Profile::Ios7 | Profile::Ios8) && !c.o.apps.is_empty() {
+            return Err(crate::unsupported!(
+                "iPhone 5 iOS 6, 7 and 8 preparation does not support preinstalled apps yet"
+            ));
         }
         let boot = self.recipe.boot.as_deref().unwrap_or("kboot");
         if self.recipe.storage != STORAGE || boot != "kboot" {
@@ -286,6 +296,12 @@ impl Board for N42Board {
                 tools.extend(["OpenGLES", "gles-names.h"]);
                 tools
             }
+            Profile::Ios8 => {
+                let mut tools: Vec<&str> =
+                    GUEST_TOOLS.iter().copied().filter(|name| *name != "launchd-cache-template").collect();
+                tools.extend(["OpenGLES", "gles-names.h"]);
+                tools
+            }
             Profile::Ios10 => GUEST_TOOLS.to_vec(),
         };
         if self.profile == Profile::Ios6 && self.recipe.option("appsync") == Some(true) {
@@ -302,10 +318,10 @@ impl Board for N42Board {
         Ok(())
     }
     fn identity(&mut self, _c: &mut Context, seed: &str, path: &Path) -> Result<Option<String>> {
-        // iOS 7 lockdownd hashes its zero WiFiAddress; the interface still uses the identity's real MAC.
+        // iOS 7 and 8 lockdownd hash a zero WiFiAddress; the interface still uses the identity's real MAC.
         let base = UnitIdentity::synthesize(seed, STORAGE, Some(MODEL_NUMBER))?.adding_imei(seed);
-        let ident = if self.profile == Profile::Ios7 {
-            base.with_a6_udid_using_wifi(IOS7_LOCKDOWN_WIFI_MAC)
+        let ident = if matches!(self.profile, Profile::Ios7 | Profile::Ios8) {
+            base.with_a6_udid_using_wifi(LEGACY_LOCKDOWN_WIFI_MAC)
         } else {
             base.with_a6_udid()
         };
@@ -338,7 +354,9 @@ impl Board for N42Board {
         };
         let mut vols = match self.profile {
             Profile::Ios6 => crate::a6_ios6::volumes(&inputs, &c.fit, &|s| c.log(s))?,
-            Profile::Ios7 | Profile::Ios10 => crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?,
+            Profile::Ios7 | Profile::Ios8 | Profile::Ios10 => {
+                crate::a6_preparation::volumes(&inputs, &c.fit, &|s| c.log(s))?
+            }
         };
         let system = c.work.join("system.img");
         let data = c.work.join("data.img");
@@ -351,11 +369,11 @@ impl Board for N42Board {
         }
         // The guest trusts Chestnut from its first start (a6_pairing): its key and pair record in Data, the host's
         // side in the prepared folder.
-        if matches!(self.profile, Profile::Ios7 | Profile::Ios10) {
+        if matches!(self.profile, Profile::Ios7 | Profile::Ios8 | Profile::Ios10) {
             let ident = self.ident.as_ref().ok_or_else(|| create::filled("the identity"))?;
             let udid = ident.udid().ok_or_else(|| create::filled("the UDID"))?;
-            let wifi = if self.profile == Profile::Ios7 {
-                IOS7_LOCKDOWN_WIFI_MAC
+            let wifi = if matches!(self.profile, Profile::Ios7 | Profile::Ios8) {
+                LEGACY_LOCKDOWN_WIFI_MAC
             } else {
                 ident.get("wifi-mac").unwrap_or_default()
             };

@@ -92,15 +92,15 @@ fn installation_service_allowing_helper(input: &[u8]) -> Result<Vec<u8>> {
     activation::signed(&out)
 }
 
-/// iOS 10 system edit (the iPhone 5, 14G61): one weak `LC_LOAD_DYLIB` of `dylib` appended to a thin armv7 system
-/// program's load commands, then its pages re-hashed (the code directory changes, so the program must be in the
+/// Newer N42 system edit: one weak `LC_LOAD_DYLIB` of `dylib` appended to a thin armv7 system program's load
+/// commands, then its pages re-hashed (the code directory changes, so iOS 10 also needs the program in the
 /// kernel's trust table: `a6_assets::PATHS`).
 ///
-/// Why: 14G61's dyld ignores DYLD_INSERT_LIBRARIES in any code-signing-enforced process without get-task-allow,
-/// so the launchd job's insertion never loads libappsync into installd, and amfid has no other way in. Only the
-/// header's unused padding before the first section is written; code, entitlements, segments and the existing
-/// load commands (and so every library ordinal) stay as they were. Weak: without the library the program starts
-/// as stock. A program that already names `dylib` is returned unchanged.
+/// Why: 12H143's launchd insertion doesn't reach installd, and 14G61's dyld also ignores DYLD_INSERT_LIBRARIES in
+/// code-signing-enforced processes without get-task-allow. Only the header's unused padding before the first
+/// section is written; code, entitlements, segments and the existing load commands (and so every library ordinal)
+/// stay as they were. Weak: without the library the program starts as stock. A program that already names `dylib`
+/// is returned unchanged.
 pub fn with_weak_library(input: &[u8], dylib: &str) -> Result<Vec<u8>> {
     let unsupported = || crate::unsupported!("Unsupported program for the AppSync library load");
     let images = codesign::images(input).ok_or_else(unsupported)?;
@@ -231,6 +231,35 @@ fn job_dictionary(bytes: &[u8]) -> Result<Dictionary> {
         .ok_or_else(|| crate::unsupported!("unsupported native launchd service cache"))
 }
 
+fn updating_metadata(
+    mut plist: Dictionary,
+    jobs: &BTreeMap<String, Vec<u8>>,
+    removing: &[String],
+) -> Result<Dictionary> {
+    if plist.get("VersionNumber").and_then(Value::as_signed_integer) != Some(4) {
+        return Err(crate::unsupported!("unsupported native launchd service cache"));
+    }
+    let mut daemons = plist
+        .get("LaunchDaemons")
+        .and_then(Value::as_dictionary)
+        .cloned()
+        .ok_or_else(|| crate::unsupported!("unsupported native launchd service cache"))?;
+    for (path, data) in jobs {
+        if !path.starts_with("/System/Library/LaunchDaemons/") || !path.ends_with(".plist") {
+            return Err(crate::unsupported!("unsupported native launchd service cache"));
+        }
+        daemons.insert(path.clone(), Value::Dictionary(job_dictionary(data)?));
+    }
+    for path in removing {
+        if !path.starts_with("/System/Library/LaunchDaemons/") || !path.ends_with(".plist") {
+            return Err(crate::unsupported!("unsupported native launchd service cache"));
+        }
+        daemons.remove(path);
+    }
+    plist.insert("LaunchDaemons".into(), Value::Dictionary(daemons));
+    Ok(plist)
+}
+
 /// `LaunchdCache.updatingStandalone`: update only named jobs in the native v4 metadata of a thin or fat
 /// `xpcd_cache.dylib`; slice sizes, offsets, unrelated jobs and other architectures stay unchanged.
 pub fn updating_standalone(original: &[u8], jobs: &BTreeMap<String, Vec<u8>>, removing: &[String]) -> Result<Vec<u8>> {
@@ -256,31 +285,11 @@ pub fn updating_standalone(original: &[u8], jobs: &BTreeMap<String, Vec<u8>>, re
             return Err(crate::unsupported!("unsupported standalone launchd service cache"));
         }
         let before = slice[offset..offset + capacity].to_vec();
-        let mut plist = Value::from_reader(Cursor::new(&before))
+        let plist = Value::from_reader(Cursor::new(&before))
             .ok()
             .and_then(Value::into_dictionary)
             .ok_or_else(|| crate::unsupported!("unsupported standalone launchd service cache"))?;
-        if plist.get("VersionNumber").and_then(Value::as_signed_integer) != Some(4) {
-            return Err(crate::unsupported!("unsupported standalone launchd service cache"));
-        }
-        let mut daemons = plist
-            .get("LaunchDaemons")
-            .and_then(Value::as_dictionary)
-            .cloned()
-            .ok_or_else(|| crate::unsupported!("unsupported standalone launchd service cache"))?;
-        for (path, data) in jobs {
-            if !path.starts_with("/System/Library/LaunchDaemons/") || !path.ends_with(".plist") {
-                return Err(crate::unsupported!("unsupported standalone launchd service cache"));
-            }
-            daemons.insert(path.clone(), Value::Dictionary(job_dictionary(data)?));
-        }
-        for path in removing {
-            if !path.starts_with("/System/Library/LaunchDaemons/") || !path.ends_with(".plist") {
-                return Err(crate::unsupported!("unsupported standalone launchd service cache"));
-            }
-            daemons.remove(path);
-        }
-        plist.insert("LaunchDaemons".into(), Value::Dictionary(daemons));
+        let plist = updating_metadata(plist, jobs, removing)?;
         let padded = padded_metadata(&plist, capacity)?;
         slice[offset..offset + capacity].copy_from_slice(&padded);
         let signed = codesign::signed(&slice, true)?;
@@ -293,7 +302,12 @@ pub fn updating_standalone(original: &[u8], jobs: &BTreeMap<String, Vec<u8>>, re
     Ok(result)
 }
 
-fn refresh_launchd_cache(ed: &mut Editor, helpers: &Path, jobs: &[&str]) -> Result<()> {
+fn refresh_launchd_cache(
+    ed: &mut Editor,
+    helpers: &Path,
+    jobs: &[&str],
+    system: &Path,
+) -> Result<Option<std::path::PathBuf>> {
     let mut replacements = BTreeMap::new();
     let mut removals = Vec::new();
     for job in jobs {
@@ -314,6 +328,18 @@ fn refresh_launchd_cache(ed: &mut Editor, helpers: &Path, jobs: &[&str]) -> Resu
         let build = plistedit::read(ed, SYSTEM_VERSION)?
             .and_then(|d| d.get("ProductBuildVersion").and_then(Value::as_string).map(str::to_string))
             .unwrap_or_default();
+        if build == "12H143" {
+            let data = ed.read(crate::shared_cache::ARMV7S_PATH)?;
+            let cache = crate::shared_cache::DyldSharedCache::parse(data)?;
+            let metadata = crate::a6_ios6::metadata_from_cache(&cache)?;
+            let metadata = updating_metadata(metadata, &replacements, &removals)?;
+            let temporary = system.with_extension("launchd-cache");
+            let result = crate::a6_ios6::update_metadata(ed, cache, &metadata, &temporary);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&temporary);
+            }
+            return result.map(|()| Some(temporary));
+        }
         if build != "11D257" {
             return Err(crate::unsupported!("N42 sideload: no standalone xpcd cache on this image"));
         }
@@ -326,7 +352,7 @@ fn refresh_launchd_cache(ed: &mut Editor, helpers: &Path, jobs: &[&str]) -> Resu
         ed.write(XPCD_CACHE, updated, Some(0o755))?;
         crate::system_edits::set_override_switch(ed, XPCD_CACHE)?;
     }
-    Ok(())
+    Ok(None)
 }
 
 fn major(ed: &Editor) -> Result<u32> {
@@ -335,7 +361,7 @@ fn major(ed: &Editor) -> Result<u32> {
         .unwrap_or(0))
 }
 
-/// `SideloadTools.install(system:helpers:)` for 14G61.
+/// `SideloadTools.install(system:helpers:)` for N42.
 pub fn install(system: &Path, helpers: &Path) -> Result<()> {
     let mut v = Editor::open(system)?;
     let major = major(&v)?;
@@ -346,7 +372,6 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
         ITTRUST.1.to_string(),
         APPSYNC.1.to_string(),
         AGENT_JOB.to_string(),
-        XPCD_CACHE.to_string(),
     ];
     // iOS 8+ release installd ignores the configured helper while this empty dyld restriction marker
     // is present. Older profiles are intact.
@@ -358,10 +383,10 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
             root.push("usr/libexec/installd".into());
         }
     }
-    // iOS 10: libappsync reaches installd (installs) and amfid (launches) by a weak load command, as the job's
-    // insertion no longer does (`with_weak_library`).
-    if major >= 10 {
-        for program in IOS10_APPSYNC_HOSTS {
+    // iOS 8's launchd insertion doesn't reach installd. Use a weak load command for installd; iOS 10 also needs amfid.
+    if major >= 8 {
+        let programs = if major >= 10 { &IOS10_APPSYNC_HOSTS[..] } else { &IOS10_APPSYNC_HOSTS[..1] };
+        for program in programs {
             let before = v.read(program)?;
             let after = with_weak_library(&before, &format!("/{}", APPSYNC.1))?;
             if after != before {
@@ -411,7 +436,7 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
     if !patched {
         return Err(crate::internal!("No supported installd job on this image"));
     }
-    refresh_launchd_cache(
+    let cache_temporary = refresh_launchd_cache(
         &mut v,
         helpers,
         &[
@@ -424,12 +449,22 @@ pub fn install(system: &Path, helpers: &Path) -> Result<()> {
             // BTServer and the BlueTool it starts ran anyway (~20 s of the first start's guest CPU).
             crate::system_edits::BT_JOB,
         ],
+        system,
     )?;
+    if v.exists(XPCD_CACHE) {
+        root.push(XPCD_CACHE.to_string());
+        root.push("System/Library/Caches/com.apple.xpcd".to_string());
+    } else {
+        root.push(crate::shared_cache::ARMV7S_PATH.to_string());
+    }
     if v.exists(crate::system_edits::DYLD_OVERRIDE) {
         root.push(crate::system_edits::DYLD_OVERRIDE.to_string());
-        root.push("System/Library/Caches/com.apple.xpcd".to_string());
     }
-    v.commit()?;
+    let result = v.commit();
+    if let Some(path) = cache_temporary {
+        let _ = std::fs::remove_file(path);
+    }
+    result?;
     let vol = crate::hfs::Volume::open(system, true)?;
     let refs: Vec<&str> = root.iter().map(String::as_str).collect();
     vol.set_owner(&refs, 0, 0, None, None)?;
@@ -480,7 +515,7 @@ mod tests {
             ("ProductBuildVersion", "14G61".into()),
         ]);
         ed.write(SYSTEM_VERSION, plistedit::serialize(&Value::Dictionary(version), plistedit::Format::Xml).unwrap(), None).unwrap();
-        let error = refresh_launchd_cache(&mut ed, Path::new(""), &[]).unwrap_err();
+        let error = refresh_launchd_cache(&mut ed, Path::new(""), &[], Path::new("system.img")).unwrap_err();
         assert!(error.to_string().contains("no standalone xpcd cache"));
         let _ = std::fs::remove_file(&path);
     }
@@ -488,6 +523,38 @@ mod tests {
     #[test]
     fn rejects_non_jobs() {
         assert!(updating_standalone(&[0; 16], &BTreeMap::new(), &[]).is_err());
+    }
+
+    #[test]
+    fn metadata_updates_only_named_system_jobs() {
+        let agent_path = "/System/Library/LaunchDaemons/com.qemu.it-agent.plist";
+        let old_path = "/System/Library/LaunchDaemons/com.qemu.it-pbd.plist";
+        let other_path = "/Library/LaunchDaemons/other.plist";
+        let plist = crate::plistedit::dictionary([
+            ("VersionNumber", 4.into()),
+            (
+                "LaunchDaemons",
+                Value::Dictionary(crate::plistedit::dictionary([
+                    (old_path, Value::Dictionary(crate::plistedit::dictionary([("Label", "old".into())]))),
+                    (other_path, Value::Dictionary(crate::plistedit::dictionary([("Label", "other".into())]))),
+                ])),
+            ),
+        ]);
+        let mut xml = Vec::new();
+        Value::Dictionary(crate::plistedit::dictionary([("Label", "agent".into())])).to_writer_xml(&mut xml).unwrap();
+        let jobs = BTreeMap::from([(agent_path.to_string(), xml)]);
+        let updated = updating_metadata(plist, &jobs, &[old_path.to_string()]).unwrap();
+        let daemons = updated.get("LaunchDaemons").and_then(Value::as_dictionary).unwrap();
+        assert_eq!(
+            daemons
+                .get(agent_path)
+                .and_then(Value::as_dictionary)
+                .and_then(|d| d.get("Label"))
+                .and_then(Value::as_string),
+            Some("agent")
+        );
+        assert!(!daemons.contains_key(old_path));
+        assert!(daemons.contains_key(other_path));
     }
 
     #[test]

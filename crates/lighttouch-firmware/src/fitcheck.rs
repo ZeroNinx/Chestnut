@@ -125,7 +125,11 @@ static PRECEDENT_BINARIES: [&str; 3] =
     ["sbin/launchd", "System/Library/CoreServices/SpringBoard.app/SpringBoard", "usr/libexec/lockdownd"];
 
 fn dyld_cache_rel(arch: &str) -> String {
-    format!("System/Library/Caches/com.apple.dyld/dyld_shared_cache_{arch}")
+    if arch == "armv7s" {
+        crate::shared_cache::ARMV7S_PATH.to_string()
+    } else {
+        format!("System/Library/Caches/com.apple.dyld/dyld_shared_cache_{arch}")
+    }
 }
 
 /// The C string `s` as it sits in a binary's string section: NUL on both sides.

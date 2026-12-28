@@ -222,6 +222,7 @@ fn qualified_a6_factory(before: &[u8]) -> std::result::Result<Option<(Vec<u8>, A
 pub fn native_gestalt_plan(component: &[u8], build: &str) -> Option<ActivationResult> {
     let expected = match build {
         "12A365" => "1a2ea9ac54a5b7685cc70292a722762f4007c5cd493f85feb00738697756c513",
+        "12H143" => "659c0c317544b2db84d96150d05e2321cb12c654f71d8e95c80483f801b2b1d7",
         "13A344" => "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7",
         "14G61" => "0261d2d149140ce0c7d290dc7e33a454168e6f5a2c424122af27da38e92ef753",
         _ => return None,

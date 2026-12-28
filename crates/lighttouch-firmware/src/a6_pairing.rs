@@ -129,7 +129,8 @@ impl Pairing {
         ed.write(DEVICE_PUBLIC_KEY, self.device_public_key.clone(), Some(0o600))?;
         ed.write(&record, xml(&self.guest_record())?, Some(0o600))?;
         crate::plistedit::seed(&mut ed, crate::setup::DATA_ARK, |d| {
-            let (who, builds) = if build == "14G61" { (&WHO, &WHO_BUILDS) } else { (&WHO_IOS7, &WHO_BUILDS_IOS7) };
+            let (who, builds) =
+                if ["12H143", "14G61"].contains(&build) { (&WHO, &WHO_BUILDS) } else { (&WHO_IOS7, &WHO_BUILDS_IOS7) };
             for (k, v) in who {
                 d.insert((*k).into(), Value::Integer((*v).into()));
             }
@@ -383,6 +384,13 @@ mod tests {
         let ark7 = crate::plistedit::read(&ed7, crate::setup::DATA_ARK).unwrap().unwrap();
         assert_eq!(ark7.get("com.apple.mobile.who-uptodate").and_then(Value::as_signed_integer), Some(2));
         assert_eq!(ark7.get("com.apple.mobile.who-epoch_build").and_then(Value::as_string), Some("11D257"));
+        let data8 = dir.join("data8.img");
+        Editor::format(&data8, 64 << 20, "Data", true, 1_700_000_000).unwrap();
+        p.install(&data8, "12H143").unwrap();
+        let ed8 = Editor::open_read_only(&data8).unwrap();
+        let ark8 = crate::plistedit::read(&ed8, crate::setup::DATA_ARK).unwrap().unwrap();
+        assert_eq!(ark8.get("com.apple.who-uptodate").and_then(Value::as_signed_integer), Some(2));
+        assert_eq!(ark8.get("com.apple.who-epoch_build").and_then(Value::as_string), Some("12H143"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

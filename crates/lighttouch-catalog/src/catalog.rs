@@ -138,7 +138,7 @@ impl Firmware {
     }
 
     /// Why the prepare screens show the Jailbreak switch turned off and locked for this firmware, or None where it
-    /// can be turned on. firmwarekit refuses the same firmwares (n45_recipe, n72_recipe). Android's
+    /// can be turned on. firmwarekit refuses the same firmwares. Android's
     /// CatalogFirmware.jailbreakUnavailable says the same.
     pub fn jailbreak_unavailable(&self) -> Option<&'static str> {
         if self.version.split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0) < 2 {
@@ -146,6 +146,10 @@ impl Firmware {
         } else if self.board == "n72ap" {
             // Substrate's launchd hook (cynject from /etc/launchd.conf) hangs every boot after the first: docs/TODO.md.
             Some("Not on iPod touch 2G yet: it wouldn't start up again after its first restart")
+        } else if self.board == "n42ap" && self.build == "12H143" {
+            Some("Jailbreak isn't supported on iPhone 5 with iOS 8.4 yet")
+        } else if self.board == "n42ap" && self.build == "14G61" {
+            Some("Jailbreak isn't supported on iPhone 5 with iOS 10.3.4")
         } else {
             None
         }
@@ -167,7 +171,7 @@ impl Firmware {
         match self.support() {
             // The version picker shows one description for the whole support group.
             Support::Experimental if self.board == "n42ap" => {
-                "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 10.3.4 runs much more slowly."
+                "iOS 6.1.4 and 7.1.2 have been stable in recent tests. iOS 8.4 and 10.3.4 have had less testing."
             }
             // The iPod touch 1G and original iPhone start, but only their basics have been tried.
             Support::Experimental if self.board == "n45ap" || self.board == "m68ap" => {
@@ -409,7 +413,7 @@ pub fn fits_device_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// The Jailbreak switch is locked on 1.x and on the iPod touch 2G, and open on the boards that restart jailbroken.
+    /// The Jailbreak switch follows the build as well as the board.
     #[test]
     fn jailbreak_is_locked_where_it_cannot_work() {
         let catalog = Catalog::get();
@@ -420,7 +424,9 @@ mod tests {
         assert_eq!(reason("n81ap-10B500"), None);
         assert_eq!(reason("n90ap-11D257"), None);
         assert_eq!(reason("n42ap-10B350"), None);
-        assert_eq!(reason("n42ap-14G61"), None);
+        assert_eq!(reason("n42ap-11D257"), None);
+        assert!(reason("n42ap-12H143").unwrap().contains("8.4"));
+        assert!(reason("n42ap-14G61").unwrap().contains("10.3.4"));
     }
 
     #[test]
@@ -446,7 +452,7 @@ mod tests {
         assert_eq!(at("iPhone1,1"), at("iPod4,1") + 1);
         assert_eq!(at("iPhone2,1"), at("iPhone1,1") + 1);
         assert_eq!(at("iPhone5,2"), at("iPhone3,1") + 1);
-        for id in ["n42ap-10B350", "n42ap-11D257", "n42ap-14G61"] {
+        for id in ["n42ap-10B350", "n42ap-11D257", "n42ap-12H143", "n42ap-14G61"] {
             let firmware = catalog.find(id).unwrap();
             assert_eq!(firmware.support(), Support::Experimental);
             assert_eq!(firmware.device_name(), "iPhone 5");

@@ -7,6 +7,7 @@ use crate::error::Result;
 pub enum Profile {
     Ios6,
     Ios7,
+    Ios8,
     Ios10,
 }
 
@@ -16,6 +17,7 @@ impl Profile {
         match (entry.board.as_str(), entry.product_type.as_str(), entry.version.as_str(), entry.build.as_str()) {
             ("n42ap", "iPhone5,2", "6.1.4", "10B350") => Ok(Self::Ios6),
             ("n42ap", "iPhone5,2", "7.1.2", "11D257") => Ok(Self::Ios7),
+            ("n42ap", "iPhone5,2", "8.4", "12H143") => Ok(Self::Ios8),
             ("n42ap", "iPhone5,2", "10.3.4", "14G61") => Ok(Self::Ios10),
             _ => Err(crate::unsupported!("{}: no qualified N42 preparation profile", entry.id)),
         }
@@ -27,7 +29,7 @@ impl Profile {
             Self::Ios6 => {
                 "serial=3 debug=0x8 amfi_allow_any_signature=1 cs_enforcement_disable=1 amfi_get_out_of_my_way=1"
             }
-            Self::Ios7 | Self::Ios10 => crate::n42_recipe::A6_BOOT_ARGS,
+            Self::Ios7 | Self::Ios8 | Self::Ios10 => crate::n42_recipe::A6_BOOT_ARGS,
         }
     }
 
@@ -37,7 +39,7 @@ impl Profile {
             Self::Ios6 => {
                 "serial=3 debug=0x8 amfi_allow_any_signature=1 cs_enforcement_disable=1 amfi_get_out_of_my_way=1 launchctl_enforce_codesign=1 rd=disk0s1"
             }
-            Self::Ios7 | Self::Ios10 => crate::n42_recipe::BOOT_ARGS,
+            Self::Ios7 | Self::Ios8 | Self::Ios10 => crate::n42_recipe::BOOT_ARGS,
         }
     }
 }
@@ -51,6 +53,10 @@ mod tests {
         let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Portable/firmware/firmware-catalog.json");
         let ios7 = Entry::load_from_catalog(&catalog, "n42ap-11D257").unwrap();
         assert_eq!(Profile::for_entry(&ios7).unwrap(), Profile::Ios7);
+        let ios8 = Entry::load_from_catalog(&catalog, "n42ap-12H143").unwrap();
+        assert_eq!(Profile::for_entry(&ios8).unwrap(), Profile::Ios8);
+        assert_eq!(Profile::Ios8.restore_args(), Profile::Ios7.restore_args());
+        assert_eq!(Profile::Ios8.boot_args(), Profile::Ios7.boot_args());
         let mut e = Entry::load_from_catalog(&catalog, "n42ap-14G61").unwrap();
         assert_eq!(Profile::for_entry(&e).unwrap(), Profile::Ios10);
         e.version = "7.1.2".into();
